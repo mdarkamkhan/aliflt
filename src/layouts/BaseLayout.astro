@@ -372,6 +372,11 @@ const ogImageUrl = image.startsWith('http') ? image : new URL(image, siteUrl).hr
                         </ul>
                     </li>
 
+                    <!-- Chat Concierge (No Hierarchy) -->
+                    <li class="drawer-nav-item">
+                        <a href="/chat/" class="drawer-top-link">alif.ai Chat</a>
+                    </li>
+
                     <!-- Contact (No Hierarchy) -->
                     <li class="drawer-nav-item">
                         <a href="/contact-us/" class="drawer-top-link">Contact</a>
@@ -470,6 +475,7 @@ const ogImageUrl = image.startsWith('http') ? image : new URL(image, siteUrl).hr
                 <div class="footer-col">
                     <h4 class="footer-col-title">CLIENT CARE</h4>
                     <ul class="footer-links-list">
+                        <li><a href="/chat/">alif.ai Concierge</a></li>
                         <li><a href="/contact-us/">Contact Atelier</a></li>
                         <li><a href="/cart/">Shopping Cart</a></li>
                         <li><a href="/privacy-policy/">Privacy Policy</a></li>
@@ -547,7 +553,7 @@ const ogImageUrl = image.startsWith('http') ? image : new URL(image, siteUrl).hr
     )}
 
     <!-- Floating AI Assistant Widget Root (Loaded on-demand on chat interaction) -->
-    <div id="ai-chat-root" transition:persist>
+    <div id="ai-chat-root" transition:persist style={currentPath.startsWith('/chat') ? 'display:none;' : undefined}>
         <div id="chat-widget">
             <button
                 id="chat-button"

@@ -318,11 +318,16 @@ function hydrateThreadCatalogPrices(msgs: Message[], liveCatalog: CatalogItem[])
 export default function AIChatWidget({
   initialOpen = false,
   initialMessage = '',
+  isPageMode = false,
 }: {
   initialOpen?: boolean;
   initialMessage?: string;
+  isPageMode?: boolean;
 }) {
-  const [isOpen, setIsOpen] = useState(initialOpen);
+  const [isOpen, setIsOpen] = useState(isPageMode ? true : initialOpen);
+  const [isHiddenOnChatRoute, setIsHiddenOnChatRoute] = useState(() =>
+    typeof window !== 'undefined' && !isPageMode && window.location.pathname.startsWith('/chat')
+  );
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -344,6 +349,20 @@ export default function AIChatWidget({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<any>(null);
   const isFetchingCatalogRef = useRef(false);
+
+  const syncFloatingOpenState = (nextOpen: boolean) => {
+    if (isPageMode) return;
+    setIsOpen(nextOpen);
+    try {
+      if (nextOpen) {
+        sessionStorage.setItem('alif_chat_open', '1');
+      } else {
+        sessionStorage.removeItem('alif_chat_open');
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  };
 
   const loadCatalog = () => {
     if (searchCatalog.length > 0 || isFetchingCatalogRef.current) return;
@@ -373,7 +392,7 @@ export default function AIChatWidget({
       setSpeechSupported(true);
     }
 
-    if (!initialOpen || !initialMessage) {
+    if (!initialMessage) {
       const savedId = getActiveThreadId();
       if (savedId) {
         getThreadById(savedId).then((thr: StoredThread | null) => {
@@ -393,30 +412,59 @@ export default function AIChatWidget({
     refreshThreadsList();
   }, []);
 
+  // Automatically close floating modal when navigating to a product/service or /chat/ page
   useEffect(() => {
-    if (isOpen) {
+    if (isPageMode) return;
+
+    const handleBeforePrep = () => {
+      syncFloatingOpenState(false);
+      setShowHistoryDrawer(false);
+      setShowQuickDrawer(false);
+      setShowPlusMenu(false);
+    };
+
+    const handlePageLoad = () => {
+      const onChatPage = window.location.pathname.startsWith('/chat');
+      setIsHiddenOnChatRoute(onChatPage);
+      if (onChatPage) {
+        syncFloatingOpenState(false);
+      }
+    };
+
+    document.addEventListener('astro:before-preparation', handleBeforePrep);
+    document.addEventListener('astro:page-load', handlePageLoad);
+    return () => {
+      document.removeEventListener('astro:before-preparation', handleBeforePrep);
+      document.removeEventListener('astro:page-load', handlePageLoad);
+    };
+  }, [isPageMode]);
+
+  useEffect(() => {
+    if (isOpen || isPageMode) {
       loadCatalog();
       refreshThreadsList();
     }
-  }, [isOpen]);
+  }, [isOpen, isPageMode]);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isPageMode && isOpen) {
       document.body.classList.add('chat-active');
       setTimeout(() => inputRef.current?.focus(), 150);
     } else {
       document.body.classList.remove('chat-active');
-      setShowQuickDrawer(false);
-      setShowPlusMenu(false);
-      setShowHistoryDrawer(false);
+      if (!isPageMode) {
+        setShowQuickDrawer(false);
+        setShowPlusMenu(false);
+        setShowHistoryDrawer(false);
+      }
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isOpen) {
         if (showHistoryDrawer) {
           setShowHistoryDrawer(false);
-        } else {
-          setIsOpen(false);
+        } else if (!isPageMode) {
+          syncFloatingOpenState(false);
         }
       }
     };
@@ -425,7 +473,7 @@ export default function AIChatWidget({
       document.body.classList.remove('chat-active');
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, showHistoryDrawer]);
+  }, [isOpen, isPageMode, showHistoryDrawer]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -480,10 +528,10 @@ export default function AIChatWidget({
       e?.preventDefault();
       return;
     }
-    setIsOpen(true);
+    syncFloatingOpenState(true);
   };
 
-  const handleClose = () => setIsOpen(false);
+  const handleClose = () => syncFloatingOpenState(false);
 
   const handleResetChat = () => {
     setMessages([]);
@@ -682,8 +730,16 @@ export default function AIChatWidget({
   sendMessageRef.current = sendMessage;
 
   useEffect(() => {
+    if (!isPageMode && initialOpen) {
+      syncFloatingOpenState(true);
+    }
+
     const triggerOpen = (msg?: string, autoSend: boolean = false) => {
-      setIsOpen(true);
+      if (!isPageMode) {
+        syncFloatingOpenState(true);
+      } else {
+        setIsOpen(true);
+      }
       if (msg && msg.trim()) {
         const text = msg.trim();
         if (autoSend) {
@@ -813,59 +869,96 @@ export default function AIChatWidget({
     }
   };
 
+  const handleCatalogNavigate = () => {
+    if (!isPageMode) {
+      syncFloatingOpenState(false);
+    }
+    setShowHistoryDrawer(false);
+  };
+
   const groupedThreads = useMemo(() => groupThreadsByDate(threads), [threads]);
   const isSendActive = input.trim().length >= 1 || pendingImage !== null;
   const isEmptyWelcome = messages.length === 0 && !isLoading;
 
+  if (isHiddenOnChatRoute && !isPageMode) {
+    return null;
+  }
+
   return (
     <>
-      {/* Backdrop Blur Overlay */}
-      <div
-        id="chat-backdrop"
-        className={isOpen ? 'is-open' : ''}
-        onClick={handleClose}
-        aria-hidden="true"
-      />
+      {/* Backdrop Blur Overlay (Floating Mode Only) */}
+      {!isPageMode && (
+        <div
+          id="chat-backdrop"
+          className={isOpen ? 'is-open' : ''}
+          onClick={handleClose}
+          aria-hidden="true"
+        />
+      )}
 
-      {/* Floating Chat Container */}
-      <div id="chat-widget">
+      {/* Floating Widget Wrapper OR Dedicated Full-Page Container */}
+      <div
+        id={isPageMode ? undefined : 'chat-widget'}
+        className={isPageMode ? 'alif-chat-page-wrapper' : undefined}
+      >
         {/* Draggable Executive AI Floating Trigger */}
-        <button
-          id="chat-button"
-          onClick={handleOpen}
-          title="Chat with alif.ai"
-          aria-label="Open Chat"
-          style={{ display: isOpen ? 'none' : 'flex' }}
-        >
-          <svg
-            width="24"
-            height="24"
-            viewBox="0 0 24 24"
-            fill="none"
+        {!isPageMode && (
+          <button
+            id="chat-button"
+            onClick={handleOpen}
+            title="Chat with alif.ai"
+            aria-label="Open Chat"
+            style={{ display: isOpen ? 'none' : 'flex' }}
           >
-            <path
-              d="M12 3C6.9 3 3 6.55 3 11.1c0 2.05.84 3.92 2.24 5.34-.18 1.32-.66 2.55-1.24 3.46 1.58-.2 3.16-.73 4.46-1.45 1.12.35 2.31.55 3.54.55 5.1 0 9-3.55 9-7.9C21 6.55 17.1 3 12 3z"
-              stroke="currentColor"
-              strokeWidth="1.65"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M12 7.4l.85 2.75 2.75.85-2.75.85L12 14.6l-.85-2.75-2.75-.85 2.75-.85L12 7.4z"
-              fill="currentColor"
-            />
-          </svg>
-        </button>
+            <svg
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+            >
+              <path
+                d="M12 3C6.9 3 3 6.55 3 11.1c0 2.05.84 3.92 2.24 5.34-.18 1.32-.66 2.55-1.24 3.46 1.58-.2 3.16-.73 4.46-1.45 1.12.35 2.31.55 3.54.55 5.1 0 9-3.55 9-7.9C21 6.55 17.1 3 12 3z"
+                stroke="currentColor"
+                strokeWidth="1.65"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M12 7.4l.85 2.75 2.75.85-2.75.85L12 14.6l-.85-2.75-2.75-.85 2.75-.85L12 7.4z"
+                fill="currentColor"
+              />
+            </svg>
+          </button>
+        )}
 
         {/* ChatGPT-Style Minimalist alif. Window */}
         <div
           id="chat-window"
-          className={`mono-chat-window alif-gpt-window ${isOpen ? 'is-open' : ''}`}
-          role="dialog"
+          className={`mono-chat-window alif-gpt-window ${isOpen || isPageMode ? 'is-open' : ''} ${isPageMode ? 'is-page-mode' : ''}`}
+          role={isPageMode ? 'region' : 'dialog'}
           aria-label="alif. AI Assistant"
         >
           {/* Minimalist ChatGPT Header */}
           <div id="chat-header">
             <div className="gpt-header-left">
+              {isPageMode && (
+                <a
+                  href="/"
+                  className="gpt-icon-btn"
+                  onClick={(e) => {
+                    if (window.history.length > 1) {
+                      e.preventDefault();
+                      window.history.back();
+                    }
+                  }}
+                  title="Back"
+                  aria-label="Back to store"
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="19" y1="12" x2="5" y2="12" />
+                    <polyline points="12 19 5 12 12 5" />
+                  </svg>
+                </a>
+              )}
               <button
                 type="button"
                 id="history-toggle-btn"
@@ -899,18 +992,51 @@ export default function AIChatWidget({
               <span className="brand-title">alif.ai</span>
             </div>
 
-            <button
-              type="button"
-              id="close-chat"
-              className="gpt-icon-btn"
-              onClick={handleClose}
-              aria-label="Close Chat"
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
+            <div className="gpt-header-right">
+              {!isPageMode ? (
+                <>
+                  <a
+                    href="/chat/"
+                    className="gpt-icon-btn"
+                    onClick={handleCatalogNavigate}
+                    title="Open full page chat"
+                    aria-label="Open full page chat"
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="15 3 21 3 21 9" />
+                      <polyline points="9 21 3 21 3 15" />
+                      <line x1="21" y1="3" x2="14" y2="10" />
+                      <line x1="3" y1="21" x2="10" y2="14" />
+                    </svg>
+                  </a>
+                  <button
+                    type="button"
+                    id="close-chat"
+                    className="gpt-icon-btn"
+                    onClick={handleClose}
+                    aria-label="Close Chat"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  </button>
+                </>
+              ) : (
+                <a
+                  href="/products/"
+                  className="gpt-icon-btn"
+                  title="Browse catalog"
+                  aria-label="Browse catalog"
+                >
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+                    <line x1="3" y1="6" x2="21" y2="6" />
+                    <path d="M16 10a4 4 0 0 1-8 0" />
+                  </svg>
+                </a>
+              )}
+            </div>
           </div>
 
           {/* Slide-In Chat History Drawer (IndexedDB Multi-Thread Store) */}
@@ -1070,7 +1196,12 @@ export default function AIChatWidget({
                                   item.category;
                                 return (
                                   <div key={cIdx} className="chat-catalog-item">
-                                    <a href={item.url} className="chat-catalog-link" target="_self">
+                                    <a
+                                      href={item.url}
+                                      className="chat-catalog-link"
+                                      target="_self"
+                                      onClick={handleCatalogNavigate}
+                                    >
                                       <div className="chat-catalog-img">
                                         {pricing.discountPct && (
                                           <span className="chat-discount-pill">-{pricing.discountPct}%</span>
@@ -1108,7 +1239,12 @@ export default function AIChatWidget({
                                         {isAdded ? 'Added' : '+ Add to Bag'}
                                       </button>
                                     ) : (
-                                      <a href={item.url} className="chat-card-view-btn" target="_self">
+                                      <a
+                                        href={item.url}
+                                        className="chat-card-view-btn"
+                                        target="_self"
+                                        onClick={handleCatalogNavigate}
+                                      >
                                         View Service
                                       </a>
                                     )}

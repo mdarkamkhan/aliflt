@@ -448,6 +448,21 @@ function runPageInit() {
     updateBottomNavActive();
     updateCartBadges();
     initInstagramSwipeNavigation();
+
+    const isChatPage = window.location.pathname.startsWith('/chat');
+    document.body.classList.toggle('chat-page-route', isChatPage);
+    const aiChatRoot = document.getElementById('ai-chat-root');
+    if (aiChatRoot) {
+        aiChatRoot.style.display = isChatPage ? 'none' : '';
+    }
+
+    if (!isChatPage && !chatLoaded) {
+        try {
+            if (sessionStorage.getItem('alif_chat_open') === '1') {
+                loadChat(true);
+            }
+        } catch {}
+    }
 }
 
 // Run on Astro initial page load and SPA navigations

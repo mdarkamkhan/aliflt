@@ -1,0 +1,14 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import AIChatWidget from '../components/AIChatWidget';
+---
+
+<BaseLayout
+  title="alif.ai — Couture Concierge"
+  description="Dedicated ChatGPT-style personal stylist for alif. ladies tailor & Boutique. Browse curated sets, laces, matching fabrics, discounts, and book tailoring."
+  hideFooter={true}
+>
+  <section class="alif-chat-page-shell" aria-label="alif.ai Workspace">
+    <AIChatWidget client:load isPageMode={true} initialOpen={true} />
+  </section>
+</BaseLayout>

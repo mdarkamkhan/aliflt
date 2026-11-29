@@ -2364,7 +2364,8 @@ body.chat-active {
 }
 
 /* Header Left Controls + Slide-In History Drawer + Photo/Voice Composer + Booking Card */
-.gpt-header-left {
+.gpt-header-left,
+.gpt-header-right {
     display: flex;
     align-items: center;
     gap: 2px;
@@ -2678,7 +2679,7 @@ body.chat-active {
 
 /* Mobile ChatGPT Full App Experience */
 @media (max-width: 640px) {
-    #chat-window.mono-chat-window {
+    #chat-window.mono-chat-window:not(.is-page-mode) {
         inset: 0;
         width: 100%;
         height: 100vh;
@@ -2689,6 +2690,69 @@ body.chat-active {
         border: none;
         border-radius: 0;
     }
+}
+
+/* Dedicated /chat/ Full-Page Workspace (ChatGPT Web/App Parity) */
+body.chat-page-route {
+    overflow: hidden;
+    height: 100vh;
+    height: 100dvh;
+    background: #FFFFFF;
+}
+
+body.chat-page-route .bottom-nav,
+body.chat-page-route .marquee-container {
+    display: none !important;
+}
+
+.alif-chat-page-shell,
+.alif-chat-page-wrapper {
+    width: 100%;
+    height: calc(100vh - 70px);
+    height: calc(100dvh - 70px);
+    background: #FFFFFF;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+}
+
+.alif-chat-page-shell > .alif-chat-page-wrapper {
+    height: 100%;
+}
+
+#chat-window.mono-chat-window.is-page-mode {
+    position: relative;
+    inset: auto;
+    bottom: auto;
+    right: auto;
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    transform: none;
+    opacity: 1;
+    pointer-events: all;
+    z-index: 1;
+}
+
+#chat-window.is-page-mode #chat-messages {
+    padding-left: max(16px, calc((100% - 760px) / 2));
+    padding-right: max(16px, calc((100% - 760px) / 2));
+}
+
+#chat-window.is-page-mode #chat-input-area,
+#chat-window.is-page-mode .gpt-quick-drawer {
+    width: 100%;
+    max-width: 792px;
+    margin: 0 auto;
+    box-sizing: border-box;
+}
+
+#chat-window.is-page-mode .alif-history-drawer {
+    max-width: 320px;
 }
 
 /* CLIENT REVIEWS OVERRIDES */

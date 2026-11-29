@@ -32,6 +32,7 @@ export const MinimalistSidebar: React.FC<MinimalistSidebarProps> = ({
     { label: "Services", href: "/services/" },
     { label: "Our Works", href: "/works/" },
     { label: "Designs", href: "/designs/" },
+    { label: "alif.ai Chat", href: "/chat/" },
     { label: "Contact", href: "/contact-us/" }
   ],
   socials = [
