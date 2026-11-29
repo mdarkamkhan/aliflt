@@ -282,6 +282,15 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
     }
   }
 
+  // 5. Defensive Sanitizer: Replace any leaked inline [slug] IDs with clean titles
+  if (text) {
+    text = text.replace(/\[([a-z0-9]+-[a-z0-9-]+)\]/gi, (fullMatch, slugCandidate) => {
+      const cleanMatch = findCatalogMatches(slugCandidate, catalog, 1)[0];
+      return cleanMatch ? cleanMatch.title : '';
+    });
+    text = text.replace(/\s{2,}/g, ' ').trim();
+  }
+
   if (!text && (matchedItems.length > 0 || addedCatalogItems.length > 0 || booking)) {
     text = 'Here are the best matching selections from alif.:';
   }

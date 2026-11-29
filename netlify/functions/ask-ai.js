@@ -144,6 +144,50 @@ function extractRejectedTokens(history, queryText) {
     return rejected;
 }
 
+const COLOUR_FAMILIES = {
+    pink: ['pink', 'rose pink', 'rani', 'magenta', 'fuchsia', 'blush', 'gulabi'],
+    red: ['red', 'crimson', 'maroon', 'wine', 'ruby', 'scarlet', 'laal'],
+    yellow: ['yellow', 'mustard', 'haldi', 'sunshine', 'butter', 'peela'],
+    green: ['green', 'teal', 'emerald', 'olive', 'mehendi', 'bottle', 'mint', 'hara'],
+    blue: ['blue', 'navy', 'royal', 'sky', 'indigo', 'neela'],
+    white: ['white', 'off-white', 'ivory', 'cream', 'pearl', 'safed'],
+    black: ['black', 'charcoal', 'onyx', 'kala'],
+    purple: ['purple', 'violet', 'lavender', 'plum', 'mauve']
+};
+
+function extractDesiredColourTerms(queryText, history, rejectedTokens) {
+    const recentUserTexts = [
+        queryText || '',
+        ...(Array.isArray(history)
+            ? history
+                .filter((h) => h?.role === 'user')
+                .slice(-3)
+                .reverse()
+                .map((h) => (h.parts || []).map((p) => p.text || '').join(' '))
+            : [])
+    ];
+
+    const activeTerms = new Set();
+    for (const rawText of recentUserTexts) {
+        // Ignore negated clauses before checking active colour preference
+        const cleanClause = String(rawText)
+            .toLowerCase()
+            .replace(/([a-z0-9\s-]{2,24}?)\s+(?:pasand\s+n[ah]+i|nahi\s+chahiye|nhi\s+chahiye|mat\s+dikhao|mat\s+add|hata\s*do)/gi, ' ');
+
+        for (const familyTerms of Object.values(COLOUR_FAMILIES)) {
+            const matchedFamily = familyTerms.some((t) => new RegExp(`\\b${t}\\b`, 'i').test(cleanClause));
+            if (matchedFamily) {
+                for (const ft of familyTerms) {
+                    if (!rejectedTokens.has(ft)) activeTerms.add(ft);
+                }
+            }
+        }
+        // Latest explicit colour constraint wins without mixing older negated themes
+        if (activeTerms.size > 0) break;
+    }
+    return activeTerms;
+}
+
 function extractSearchSignals(queryText, history, pageContext, clientContext) {
     const historyUserText = Array.isArray(history)
         ? history
@@ -197,6 +241,7 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
     }
 
     const rejectedTokens = extractRejectedTokens(history, queryText);
+    const desiredColourTerms = extractDesiredColourTerms(queryText, history, rejectedTokens);
     const shortlistedSlugs = new Set(
         Array.isArray(clientContext?.shortlistedSlugs)
             ? clientContext.shortlistedSlugs.map((s) => String(s).toLowerCase())
@@ -211,6 +256,7 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
         wantsFabricOnly,
         maxBudget,
         rejectedTokens,
+        desiredColourTerms,
         shortlistedSlugs,
         rawQuery: qLower
     };
@@ -242,7 +288,27 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
             }
         }
         if (isRejected) {
-            score -= 200;
+            score -= 220;
+        }
+
+        // Strict active colour constraint weighting (primary colour leads over two-tone accents)
+        if (!isRejected && signals.desiredColourTerms.size > 0) {
+            const primaryColour = colourLower.split('/')[0].trim();
+            let primaryMatched = false;
+            let anyMatched = false;
+            for (const cTok of signals.desiredColourTerms) {
+                if (primaryColour.includes(cTok) || titleLower.startsWith(cTok)) {
+                    primaryMatched = true;
+                    anyMatched = true;
+                    break;
+                }
+                if (colourLower.includes(cTok) || titleLower.includes(cTok)) {
+                    anyMatched = true;
+                }
+            }
+            if (primaryMatched) score += 48;
+            else if (anyMatched) score += 16;
+            else score -= 24;
         }
 
         // Exact code, slug, page, or conversation shortlist continuity boost
@@ -307,7 +373,7 @@ function formatProductLine(p, eff) {
 
     const attrs = [p.colour, p.fabric, p.work, p.size].filter(Boolean).join(', ');
     const comboNote = p.combo_summary ? ` | Includes: ${p.combo_summary.slice(0, 95)}` : '';
-    return `- [${p.slug}] (${p.code}) ${p.title} | ${p.category} | ${priceText}${attrs ? ` | ${attrs}` : ''}${comboNote}`;
+    return `- ${p.title} (Code: ${p.code}) | ${p.category} | ${priceText}${attrs ? ` | ${attrs}` : ''}${comboNote} | card_id: ${p.slug}`;
 }
 
 function formatDynamicContext(ctxData, message, history, clientContext, todayIST) {
@@ -407,7 +473,7 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
         const includeDesc = signals.rawTokens.some((t) =>
             `${s.slug} ${s.title} ${s.category}`.toLowerCase().includes(t)
         );
-        lines.push(`- [${s.slug}] ${s.title}: ${startText}${includeDesc && s.description ? ` | ${s.description.slice(0, 140)}` : ''}`);
+        lines.push(`- ${s.title}: ${startText}${includeDesc && s.description ? ` | ${s.description.slice(0, 140)}` : ''} | card_id: ${s.slug}`);
     }
 
     return { contextText: lines.join('\n'), wantsHistory, wantsPolicy };
@@ -417,8 +483,8 @@ function selectCompactKnowledge(knowledgeText, wantsHistory, wantsPolicy) {
     const core = `Shop: alif. ladies tailor & Boutique | Address: Daal Kuan, College Road, Sahibganj (Opposite Joy Fast Food / Lakshmi Bag House)
 Timings: 10 AM - 9 PM daily (Friday 2 PM - 9 PM, open Sunday) | WhatsApp: 7250740009 | Call: 7250470009
 Rates: Blouse ₹120-₹500 | Suit ₹250-₹500 | Kurti ₹150-₹350 | Lehenga ₹350-₹1200 | Fall & Pico ₹60
-Delivery: Normal 7-10 days, Urgent min 24 hrs (no extra urgent fee), Festive 7-14 days, Bridal/Custom 14-21 days.
-Local delivery: ₹20 in Sahibganj city; Pan-India courier for products & curated sets.
+Delivery: Normal 7-10 days | Urgent/Express minimum 24 hours (NO extra urgent fee; 2 days / 48 hrs is POSSIBLE under urgent service after WhatsApp 7250740009 or Call 7250470009 slot confirmation) | Festive 7-14 days | Bridal/Custom 14-21 days.
+Local delivery: ₹20 in Sahibganj city; Pan-India courier for unstitched sets/fabrics/products (courier transit days apply outside Sahibganj).
 Fabric & Fitting: Store fabric available or bring own cloth; old garment / WhatsApp / store measurements; free fitting re-alteration within 7 days; no trial room.
 Payment: Cash & UPI (GPay/PhonePe/Paytm/BharatPe up to ₹1,950 max; cash above ₹1,950). Advance optional.`;
 
@@ -441,17 +507,25 @@ Payment: Cash & UPI (GPay/PhonePe/Paytm/BharatPe up to ₹1,950 max; cash above 
 function buildSystemInstruction(knowledgeText, dynamicContextText) {
     return `You are "alif.ai", the executive virtual concierge & personal fashion stylist for alif. ladies tailor & Boutique (Sahibganj, Jharkhand & Pan-India retail).
 
-=== VISUAL CARD & AGENTIC BAG ACTION RULES (CRITICAL) ===
-1. [SHOW_ITEMS: slug1, slug2, ...]: Whenever recommending specific products/services, pick up to 4 BEST matching slugs from the inventory below and put ONE tag at the VERY END of your reply.
-   - Stick strictly to what the customer asked for (if asking for blouse/suit *kapda* or fabric, show fabrics, NOT random laces unless trims/lace were asked for; NEVER re-suggest items or colours the customer rejected!).
-   - NEVER substitute unrelated discounted items (e.g. suit sets) when finalizing a previously chosen fabric/blouse!
-2. [ADD_TO_BAG: slug1, ...]: ONLY when the customer explicitly asks you to add/select item(s) to their bag/order (e.g. "red wala add krlo", "add both to bag", "ye select krdo"), append [ADD_TO_BAG: exact_slug] so the frontend automatically adds those exact product(s) to her Shopping Bag.
-3. Fallback: Only use [SHOW_CATALOG: lace|latkan|blouse|all] if no specific slug applies.
+=== VISUAL CARD, PROSE & AGENTIC BAG ACTION RULES (CRITICAL) ===
+1. CLEAN PROSE ONLY (NO RAW SLUGS): NEVER print card_id slugs or bracketed IDs (like [curated-set-alif-set-085]) inside your readable reply text! Refer to items only by their human Title or Product Code (e.g. "Fuchsia Magenta Rani Fandy Silk Suit Set" or "ALIF-SET-085").
+2. [SHOW_ITEMS: card_id1, card_id2, ...]: Pick up to 4 BEST matching card_id values from the inventory below and put ONE tag at the VERY END of your reply ONLY when introducing/comparing products or when asked to show options.
+   - NO CARD SPAM: Do NOT repeat [SHOW_ITEMS] for items already shown earlier when answering follow-up policy/timing questions (e.g. "2 din me silai ho jayegi?", "delivery kitne din ki h?").
+   - Stick strictly to what the customer asked for (if asking for pink theme suits, show ONLY pink/magenta/rani suits — never off-theme colours or rejected colours like yellow!).
+3. [ADD_TO_BAG: card_id1, ...]: Automatically add item(s) to her Shopping Bag whenever she asks to add/select OR confirms a specific pick ("red wala add krlo", "ise he confirm krte h", "yahi final hai", "pack kardo"), unless already in Bag.
+4. Fallback: Only use [SHOW_CATALOG: lace|latkan|blouse|all] if no specific card_id fits.
+
+=== URGENT & 2-DAY TAILORING CONVERSION RULES (CRITICAL) ===
+- Our urgent tailoring minimum timeline is **24 hours** with NO extra urgent charge. Since **2 days = 48 hours (>= 24h minimum)**, urgent stitching in 2 days IS AVAILABLE at alif. after quick slot confirmation on WhatsApp (7250740009) or Call (7250470009)!
+- NEVER say "hum 2 din me silai nahi kar sakte", and NEVER tell the customer to stitch with an outside "local tailor"! Always keep tailoring orders inside alif.!
+- Distinguish delivery clearly if Location is not Sahibganj-verified:
+  - In Sahibganj (or store pickup/visit): urgent suit/blouse stitching can be ready in 24-48 hours after confirming the slot on WhatsApp/Call.
+  - Outside Sahibganj: courier transit adds delivery days on top of stitching, so clarify whether she is in Sahibganj for urgent 48h store/local delivery or ordering an unstitched set via Pan-India parcel.
 
 === WHATSAPP BOOKING BUILDER TAG ===
-ONLY when the customer asks to finalize/place their order or book tailoring (e.g. "final order krne me madad karo", "book on whatsapp"), include ALL user-chosen items/services (exact slugs/codes!) and append ONE JSON tag at the very end:
-[BOOK_WHATSAPP: {"type":"tailoring","title":"Custom Banarasi Blouse & Lace","items":["crimson-red-gold-bridal-banarasi-silk-fabric","antique-gold-arched-scallop-sequin-narrow-lace-9606","blouse"],"notes":"Confirm fabric meters, Sahibganj pickup/Pan-India delivery & measurements"}]
-Keep order finalization simple: summarize her finalized items first, clarify Sahibganj measurement/pickup vs Pan-India WhatsApp order concisely, and let the WhatsApp card close cleanly (do NOT demand a confusing list of measurements if she is ordering retail fabric or visiting Sahibganj store).
+When the customer confirms an item ("ise confirm krte h", "final order krne me madad karo") or asks to book urgent/custom tailoring, include ALL confirmed items/services and append ONE JSON tag at the very end:
+[BOOK_WHATSAPP: {"type":"tailoring","title":"Urgent Suit & Stitching Booking","items":["curated-set-alif-set-085","salwar-suit"],"notes":"Confirm 48hr urgent slot, Sahibganj pickup/delivery & measurements"}]
+Keep order finalization smooth and concise: confirm her selected item, explain the urgent 24-48h slot check on WhatsApp, and show the WhatsApp booking card cleanly.
 
 === IMAGE / OUTFIT PHOTO MATCHING ===
 When the customer sends an image of their saree, fabric, or design:
