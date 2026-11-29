@@ -282,13 +282,27 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
     }
   }
 
-  // 5. Defensive Sanitizer: Replace any leaked inline [slug] IDs with clean titles
+  // 5. Defensive Sanitizer: Convert any leaked [slug] or SKU codes into readable clickable links
   if (text) {
-    text = text.replace(/\[([a-z0-9]+-[a-z0-9-]+)\]/gi, (fullMatch, slugCandidate) => {
-      const cleanMatch = findCatalogMatches(slugCandidate, catalog, 1)[0];
-      return cleanMatch ? cleanMatch.title : '';
+    // Strip trailing "(Code: ALIF-...)" or "(ALIF-...)" when adjacent to product title
+    text = text.replace(/\s*\(\s*(?:Code:\s*)?(ALIF-[A-Z0-9-]+)\s*\)/gi, (full, codeTok) => {
+      const m = findCatalogMatches(codeTok, catalog, 1)[0];
+      return m ? '' : full;
     });
-    text = text.replace(/\s{2,}/g, ' ').trim();
+
+    // Convert leftover bracketed IDs like [curated-set-alif-set-085] or [ALIF-SET-085] into markdown links (avoiding existing [label](url))
+    text = text.replace(/\[([a-z0-9]+-[a-z0-9-]+)\](?!\s*\()/gi, (_m, idCandidate) => {
+      const cleanMatch = findCatalogMatches(idCandidate, catalog, 1)[0];
+      return cleanMatch ? `[${cleanMatch.title}](${cleanMatch.url})` : '';
+    });
+
+    // Convert bare standalone ALIF codes outside links into clickable product name links
+    text = text.replace(/\b(ALIF-(?:SET|LC|LT|FB|PD)-\d+[A-Z0-9]*)\b(?![^\[]*\]\()/gi, (codeTok) => {
+      const cleanMatch = findCatalogMatches(codeTok, catalog, 1)[0];
+      return cleanMatch ? `[${cleanMatch.title}](${cleanMatch.url})` : codeTok;
+    });
+
+    text = text.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
   }
 
   if (!text && (matchedItems.length > 0 || addedCatalogItems.length > 0 || booking)) {
@@ -301,6 +315,135 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
     addedCatalogItems,
     booking,
   };
+}
+
+function linkifyPlainSegment(
+  segment: string,
+  candidates: CatalogItem[],
+  onNavigate: () => void,
+  keyPrefix: string
+): React.ReactNode[] {
+  if (!segment || candidates.length === 0) {
+    return [segment];
+  }
+
+  const lower = segment.toLowerCase();
+  let bestIdx = -1;
+  let bestItem: CatalogItem | null = null;
+  let bestLen = 0;
+
+  for (const item of candidates) {
+    const title = (item.title || '').trim();
+    if (title.length < 10) continue;
+    const tLower = title.toLowerCase();
+    const idx = lower.indexOf(tLower);
+    if (idx !== -1 && (bestIdx === -1 || idx < bestIdx || (idx === bestIdx && title.length > bestLen))) {
+      bestIdx = idx;
+      bestItem = item;
+      bestLen = title.length;
+    }
+  }
+
+  if (bestIdx === -1 || !bestItem) {
+    return [segment];
+  }
+
+  const before = segment.slice(0, bestIdx);
+  const matchedText = segment.slice(bestIdx, bestIdx + bestLen);
+  const after = segment.slice(bestIdx + bestLen);
+
+  return [
+    ...(before ? [before] : []),
+    <a
+      key={`${keyPrefix}-auto-${bestIdx}`}
+      href={bestItem.url}
+      className="chat-inline-link"
+      target="_self"
+      onClick={onNavigate}
+    >
+      {matchedText}
+    </a>,
+    ...linkifyPlainSegment(after, candidates, onNavigate, `${keyPrefix}-n`),
+  ];
+}
+
+function renderFormattedAiText(
+  rawText: string,
+  catalog: CatalogItem[],
+  msgCatalog: CatalogItem[] | undefined,
+  onNavigate: () => void
+): React.ReactNode {
+  if (!rawText) return null;
+
+  // Prioritize active message cards + catalog products with long unambiguous names
+  const rawLower = rawText.toLowerCase();
+  const seenUrls = new Set<string>();
+  const autoCandidates: CatalogItem[] = [];
+
+  for (const src of [...(msgCatalog || []), ...catalog]) {
+    if (!src?.url || !src?.title) continue;
+    if (seenUrls.has(src.url)) continue;
+    if (rawLower.includes(src.title.toLowerCase())) {
+      seenUrls.add(src.url);
+      autoCandidates.push(src);
+    }
+  }
+  autoCandidates.sort((a, b) => (b.title?.length || 0) - (a.title?.length || 0));
+
+  const tokenRegex = /\[([^\]]+)\]\(((?:\/|https?:\/\/)[^)\s]+)\)|\*\*([^*]+)\*\*/g;
+  const nodes: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let segCount = 0;
+
+  while ((match = tokenRegex.exec(rawText)) !== null) {
+    if (match.index > lastIndex) {
+      const plain = rawText.slice(lastIndex, match.index);
+      nodes.push(...linkifyPlainSegment(plain, autoCandidates, onNavigate, `p-${segCount++}`));
+    }
+
+    if (match[1] && match[2]) {
+      let label = match[1].trim();
+      const href = match[2].trim();
+      const isInternal = href.startsWith('/');
+
+      // Replace SKU codes or slugs inside [label](url) with the human product name
+      if (/^(?:ALIF-[A-Z0-9-]+|[a-z0-9]+(?:-[a-z0-9]+){2,})$/i.test(label)) {
+        const matched = findCatalogMatches(href, catalog, 1)[0] || findCatalogMatches(label, catalog, 1)[0];
+        if (matched?.title) {
+          label = matched.title;
+        }
+      }
+
+      nodes.push(
+        <a
+          key={`lnk-${segCount++}`}
+          href={href}
+          className="chat-inline-link"
+          target={isInternal ? '_self' : '_blank'}
+          rel={isInternal ? undefined : 'noopener noreferrer'}
+          onClick={isInternal ? onNavigate : undefined}
+        >
+          {label}
+        </a>
+      );
+    } else if (match[3]) {
+      nodes.push(
+        <strong key={`b-${segCount++}`}>
+          {renderFormattedAiText(match[3], catalog, msgCatalog, onNavigate)}
+        </strong>
+      );
+    }
+
+    lastIndex = tokenRegex.lastIndex;
+  }
+
+  if (lastIndex < rawText.length) {
+    const tail = rawText.slice(lastIndex);
+    nodes.push(...linkifyPlainSegment(tail, autoCandidates, onNavigate, `p-${segCount++}`));
+  }
+
+  return nodes;
 }
 
 function hydrateThreadCatalogPrices(msgs: Message[], liveCatalog: CatalogItem[]): Message[] {
@@ -1181,7 +1324,14 @@ export default function AIChatWidget({
                     ) : (
                       <div className="gpt-ai-turn">
                         <div className="gpt-ai-content">
-                          <div className="message ai-message">{msg.text}</div>
+                          <div className="message ai-message">
+                            {renderFormattedAiText(
+                              msg.text,
+                              searchCatalog,
+                              msg.catalog,
+                              handleCatalogNavigate
+                            )}
+                          </div>
 
                           {msg.addedItems && msg.addedItems.length > 0 && (
                             <div className="chat-bag-toast">

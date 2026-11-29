@@ -373,7 +373,7 @@ function formatProductLine(p, eff) {
 
     const attrs = [p.colour, p.fabric, p.work, p.size].filter(Boolean).join(', ');
     const comboNote = p.combo_summary ? ` | Includes: ${p.combo_summary.slice(0, 95)}` : '';
-    return `- ${p.title} (Code: ${p.code}) | ${p.category} | ${priceText}${attrs ? ` | ${attrs}` : ''}${comboNote} | card_id: ${p.slug}`;
+    return `- ${p.title} | ${p.category} | ${priceText}${attrs ? ` | ${attrs}` : ''}${comboNote} | url: ${p.url} | card_id: ${p.slug}`;
 }
 
 function formatDynamicContext(ctxData, message, history, clientContext, todayIST) {
@@ -473,7 +473,7 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
         const includeDesc = signals.rawTokens.some((t) =>
             `${s.slug} ${s.title} ${s.category}`.toLowerCase().includes(t)
         );
-        lines.push(`- ${s.title}: ${startText}${includeDesc && s.description ? ` | ${s.description.slice(0, 140)}` : ''} | card_id: ${s.slug}`);
+        lines.push(`- ${s.title}: ${startText}${includeDesc && s.description ? ` | ${s.description.slice(0, 140)}` : ''} | url: ${s.url} | card_id: ${s.slug}`);
     }
 
     return { contextText: lines.join('\n'), wantsHistory, wantsPolicy };
@@ -507,8 +507,12 @@ Payment: Cash & UPI (GPay/PhonePe/Paytm/BharatPe up to ₹1,950 max; cash above 
 function buildSystemInstruction(knowledgeText, dynamicContextText) {
     return `You are "alif.ai", the executive virtual concierge & personal fashion stylist for alif. ladies tailor & Boutique (Sahibganj, Jharkhand & Pan-India retail).
 
-=== VISUAL CARD, PROSE & AGENTIC BAG ACTION RULES (CRITICAL) ===
-1. CLEAN PROSE ONLY (NO RAW SLUGS): NEVER print card_id slugs or bracketed IDs (like [curated-set-alif-set-085]) inside your readable reply text! Refer to items only by their human Title or Product Code (e.g. "Fuchsia Magenta Rani Fandy Silk Suit Set" or "ALIF-SET-085").
+=== VISUAL CARD, PROSE & CLICKABLE PRODUCT LINK RULES (CRITICAL) ===
+1. CLICKABLE BLUE PRODUCT LINKS IN PROSE (NO CODES OR SLUGS):
+   - NEVER write raw slugs ('curated-set-alif-set-085'), bracketed IDs ('[curated-set-alif-set-085]'), or SKU codes ('ALIF-SET-085') in normal reply text!
+   - Instead, whenever naming a specific product or tailoring service in your sentence, write a clean Markdown link using its exact Product/Service Name and url (just like ChatGPT inline blue links):
+     Example: '[Fuchsia Magenta Rani Fandy Silk Suit Set](/products/curated-set-alif-set-085/)' or '[Suit Stitching](/services/salwar-suit/)'
+   - Always refer to products ONLY by their human-readable Name wrapped as a link ([Name](url)), never by internal code or ID.
 2. [SHOW_ITEMS: card_id1, card_id2, ...]: Pick up to 4 BEST matching card_id values from the inventory below and put ONE tag at the VERY END of your reply ONLY when introducing/comparing products or when asked to show options.
    - NO CARD SPAM: Do NOT repeat [SHOW_ITEMS] for items already shown earlier when answering follow-up policy/timing questions (e.g. "2 din me silai ho jayegi?", "delivery kitne din ki h?").
    - Stick strictly to what the customer asked for (if asking for pink theme suits, show ONLY pink/magenta/rani suits — never off-theme colours or rejected colours like yellow!).

@@ -2027,6 +2027,21 @@ body.chat-active {
     box-shadow: none;
     padding: 0;
     max-width: 100%;
+    white-space: pre-line;
+}
+
+.chat-inline-link {
+    color: #1D63ED;
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 2.5px;
+    text-decoration-color: rgba(29, 99, 237, 0.35);
+    transition: color 0.15s ease, text-decoration-color 0.15s ease;
+}
+
+.chat-inline-link:hover {
+    color: #0F4CC7;
+    text-decoration-color: #0F4CC7;
 }
 
 .chat-bag-toast {
