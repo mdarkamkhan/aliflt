@@ -98,15 +98,80 @@ function getEffectivePricing(product, todayIST) {
     };
 }
 
-function extractSearchSignals(queryText, pageContext) {
-    const combined = `${queryText || ''} ${(pageContext?.title || '')} ${(pageContext?.slug || '')}`
+const NON_REJECT_NOUNS = new Set([
+    'banarasi', 'banarsi', 'silk', 'kapda', 'fabric', 'cloth', 'blouse', 'suit',
+    'saree', 'lace', 'latkan', 'lehenga', 'kurti', 'dupatta', 'wala', 'wali',
+    'pasand', 'chahiye', 'nahi', 'nhi', 'aaya', 'aayi', 'mera', 'meri', 'mere', 'ye', 'wo'
+]);
+
+function extractRejectedTokens(history, queryText) {
+    const rejected = new Set();
+    const userTexts = [
+        ...(Array.isArray(history)
+            ? history
+                .filter((h) => h?.role === 'user')
+                .slice(-5)
+                .map((h) => (h.parts || []).map((p) => p.text || '').join(' '))
+            : []),
+        queryText || ''
+    ];
+
+    for (const raw of userTexts) {
+        const lower = String(raw).toLowerCase();
+        // Match Hinglish & English rejections like "green banarsi pasand nhi aaya", "mat dikhao maroon"
+        const patterns = [
+            /([a-z0-9\s-]{2,32}?)\s+(?:pasand\s+n[ah]+i|nahi\s+chahiye|nhi\s+chahiye|mat\s+dikhao|mat\s+add|hata\s*do|chhod\s*do)/gi,
+            /(?:don'?t|do\s+not|no)\s+(?:like|want|show)\s+([a-z0-9\s-]{2,28})/gi
+        ];
+        for (const regex of patterns) {
+            let match;
+            while ((match = regex.exec(lower)) !== null) {
+                const words = (match[1] || '')
+                    .replace(/[^\w\s-]/g, ' ')
+                    .split(/\s+/)
+                    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w) && !NON_REJECT_NOUNS.has(w));
+                for (const w of words) {
+                    rejected.add(w);
+                    if (SYNONYM_MAP[w]) {
+                        for (const syn of SYNONYM_MAP[w]) {
+                            if (!NON_REJECT_NOUNS.has(syn)) rejected.add(syn);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return rejected;
+}
+
+function extractSearchSignals(queryText, history, pageContext, clientContext) {
+    const historyUserText = Array.isArray(history)
+        ? history
+            .slice(-6)
+            .map((h) => (h.parts || []).map((p) => p.text || '').join(' '))
+            .join(' ')
+        : '';
+
+    const combinedCurrent = `${queryText || ''} ${(pageContext?.title || '')} ${(pageContext?.slug || '')}`
         .toLowerCase()
         .replace(/[^\w\s-]/g, ' ');
 
-    const rawTokens = combined.split(/\s+/).filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
-    const expandedTokens = new Set(rawTokens);
+    const combinedHistory = historyUserText.toLowerCase().replace(/[^\w\s-]/g, ' ');
 
+    const rawTokens = combinedCurrent.split(/\s+/).filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
+    const historyTokens = Array.from(
+        new Set(combinedHistory.split(/\s+/).filter((t) => t.length >= 3 && !STOP_WORDS.has(t)))
+    );
+
+    const expandedTokens = new Set(rawTokens);
     for (const tok of rawTokens) {
+        if (SYNONYM_MAP[tok]) {
+            for (const syn of SYNONYM_MAP[tok]) {
+                expandedTokens.add(syn);
+            }
+        }
+    }
+    for (const tok of historyTokens) {
         if (SYNONYM_MAP[tok]) {
             for (const syn of SYNONYM_MAP[tok]) {
                 expandedTokens.add(syn);
@@ -116,6 +181,9 @@ function extractSearchSignals(queryText, pageContext) {
 
     const qLower = (queryText || '').toLowerCase();
     const wantsDiscount = /\b(discount|offer|offers|sale|deal|deals|off|sasta|saste|cheap|promo|combo|curated)\b/i.test(qLower);
+    const wantsFabricOnly =
+        /\b(kapda|kapde|fabric|cloth|material)\b/i.test(`${qLower} ${combinedHistory}`) &&
+        !/\b(lace|latkan|border|trim|piping|button)\b/i.test(qLower);
 
     let maxBudget = null;
     const budgetMatch =
@@ -128,11 +196,22 @@ function extractSearchSignals(queryText, pageContext) {
         }
     }
 
+    const rejectedTokens = extractRejectedTokens(history, queryText);
+    const shortlistedSlugs = new Set(
+        Array.isArray(clientContext?.shortlistedSlugs)
+            ? clientContext.shortlistedSlugs.map((s) => String(s).toLowerCase())
+            : []
+    );
+
     return {
         tokens: Array.from(expandedTokens),
         rawTokens,
+        historyTokens,
         wantsDiscount,
+        wantsFabricOnly,
         maxBudget,
+        rejectedTokens,
+        shortlistedSlugs,
         rawQuery: qLower
     };
 }
@@ -150,21 +229,50 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
         const codeLower = String(p.code || '').toLowerCase();
         const titleLower = String(p.title || '').toLowerCase();
         const catLower = String(p.category || '').toLowerCase();
-        const searchBlob = `${slugLower} ${codeLower} ${titleLower} ${catLower} ${p.colour || ''} ${p.fabric || ''} ${p.work || ''} ${p.pattern || ''} ${p.ideal_for || ''} ${p.combo_summary || ''}`.toLowerCase();
+        const colourLower = String(p.colour || '').toLowerCase();
+        const fabricLower = String(p.fabric || '').toLowerCase();
+        const searchBlob = `${slugLower} ${codeLower} ${titleLower} ${catLower} ${colourLower} ${fabricLower} ${p.work || ''} ${p.pattern || ''} ${p.ideal_for || ''} ${p.combo_summary || ''}`.toLowerCase();
 
-        // Exact code or slug hit
+        // Hard suppress items rejected by the user in this chat
+        let isRejected = false;
+        for (const rTok of signals.rejectedTokens) {
+            if (colourLower.includes(rTok) || titleLower.includes(rTok) || slugLower.includes(rTok)) {
+                isRejected = true;
+                break;
+            }
+        }
+        if (isRejected) {
+            score -= 200;
+        }
+
+        // Exact code, slug, page, or conversation shortlist continuity boost
         if (codeLower && signals.rawQuery.includes(codeLower)) score += 120;
         if (slugLower && signals.rawQuery.includes(slugLower)) score += 100;
         if (pageSlug && slugLower === pageSlug) score += 85;
+        if (!isRejected && signals.shortlistedSlugs.has(slugLower)) score += 48;
 
         for (const tok of signals.tokens) {
             if (titleLower.includes(tok)) score += 14;
-            else if (catLower.includes(tok) || String(p.colour || '').toLowerCase().includes(tok) || String(p.fabric || '').toLowerCase().includes(tok)) score += 11;
+            else if (catLower.includes(tok) || colourLower.includes(tok) || fabricLower.includes(tok)) score += 11;
             else if (searchBlob.includes(tok)) score += 6;
         }
 
+        for (const hTok of signals.historyTokens) {
+            if (titleLower.includes(hTok) || colourLower.includes(hTok) || fabricLower.includes(hTok)) {
+                score += 4;
+            }
+        }
+
+        if (signals.wantsFabricOnly) {
+            if (catLower.includes('fabric') || fabricLower.includes('silk') || fabricLower.includes('satin') || fabricLower.includes('net')) {
+                score += 16;
+            } else if (catLower === 'lace' && !signals.shortlistedSlugs.has(slugLower)) {
+                score -= 14;
+            }
+        }
+
         if (eff.activeDiscountPct) {
-            score += signals.wantsDiscount ? 22 + Math.min(20, Math.round(eff.activeDiscountPct / 3)) : 3;
+            score += signals.wantsDiscount ? 22 + Math.min(20, Math.round(eff.activeDiscountPct / 3)) : 2;
         }
 
         if (signals.maxBudget !== null && eff.activePrice !== null) {
@@ -175,12 +283,11 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
             }
         }
 
-        // Cross-sell: if user has items in cart and is NOT searching by exact code, gently deprioritize duplicates
-        if (cartIds.has(slugLower) && score < 80) {
+        if (cartIds.has(slugLower) && !signals.shortlistedSlugs.has(slugLower) && score < 80) {
             score -= 6;
         }
 
-        scored.push({ product: p, eff, score });
+        scored.push({ product: p, eff, score, isRejected });
     }
 
     scored.sort((a, b) => {
@@ -203,7 +310,7 @@ function formatProductLine(p, eff) {
     return `- [${p.slug}] (${p.code}) ${p.title} | ${p.category} | ${priceText}${attrs ? ` | ${attrs}` : ''}${comboNote}`;
 }
 
-function formatDynamicContext(ctxData, message, clientContext, todayIST) {
+function formatDynamicContext(ctxData, message, history, clientContext, todayIST) {
     const products = Array.isArray(ctxData.products) ? ctxData.products : [];
     const services = Array.isArray(ctxData.services) ? ctxData.services : [];
     const offers = Array.isArray(ctxData.offers) ? ctxData.offers : [];
@@ -212,16 +319,28 @@ function formatDynamicContext(ctxData, message, clientContext, todayIST) {
     const locCtx = clientContext?.location || null;
     const cartCtx = Array.isArray(clientContext?.cart) ? clientContext.cart : [];
 
-    const signals = extractSearchSignals(message, pageCtx);
+    const signals = extractSearchSignals(message, history, pageCtx, clientContext);
     const ranked = scoreCatalogItems(products, signals, pageCtx, cartCtx, todayIST);
 
     const qLower = (message || '').toLowerCase();
     const wantsHistory = /\b(history|legacy|gk store|kahan|started|old|rajender|kab|established|2000|2008)\b/i.test(qLower);
     const wantsPolicy = /\b(upi|paytm|gpay|phonepe|cash|advance|trial|alteration|return|refund|policy|urgent|delivery|time|kab tak)\b/i.test(qLower);
 
-    const topMatched = ranked.slice(0, 10);
+    // Deduplicate excessive generic identical titles (e.g. multiple "Blouse lace")
+    const topMatched = [];
+    const titleCounts = new Map();
+    for (const entry of ranked) {
+        if (entry.isRejected) continue;
+        const tKey = String(entry.product.title || '').trim().toLowerCase();
+        const cnt = titleCounts.get(tKey) || 0;
+        if (cnt >= 2) continue;
+        titleCounts.set(tKey, cnt + 1);
+        topMatched.push(entry);
+        if (topMatched.length >= 10) break;
+    }
+
     const activeDiscounts = ranked
-        .filter((entry) => entry.eff.activeOfferPrice !== null)
+        .filter((entry) => entry.eff.activeOfferPrice !== null && !entry.isRejected)
         .sort((a, b) => (b.eff.activeDiscountPct || 0) - (a.eff.activeDiscountPct || 0));
 
     const lines = [];
@@ -249,11 +368,21 @@ function formatDynamicContext(ctxData, message, clientContext, todayIST) {
     if (cartCtx.length > 0) {
         lines.push(
             `Bag (${cartCtx.length}): ` +
-                cartCtx
-                    .slice(0, 6)
-                    .map((c) => `${c.quantity || 1}x ${c.title}${c.code ? ` [${c.code}]` : ''}`)
-                    .join('; ')
+            cartCtx
+                .slice(0, 6)
+                .map((c) => `${c.quantity || 1}x ${c.title}${c.code ? ` [${c.code}]` : ''}`)
+                .join('; ')
         );
+    }
+
+    const shortlistedNonRejected = topMatched.filter((m) =>
+        signals.shortlistedSlugs.has(String(m.product.slug || '').toLowerCase())
+    );
+    if (shortlistedNonRejected.length > 0) {
+        lines.push('\n--- PREVIOUSLY DISCUSSED / SELECTED IN THIS CHAT ---');
+        for (const entry of shortlistedNonRejected) {
+            lines.push(formatProductLine(entry.product, entry.eff));
+        }
     }
 
     lines.push('\n--- TOP MATCHING PRODUCTS ---');
@@ -261,12 +390,14 @@ function formatDynamicContext(ctxData, message, clientContext, todayIST) {
         lines.push(formatProductLine(entry.product, entry.eff));
     }
 
-    const alreadyShown = new Set(topMatched.map((m) => m.product.slug));
-    const extraDiscounts = activeDiscounts.filter((d) => !alreadyShown.has(d.product.slug)).slice(0, 5);
-    if (extraDiscounts.length > 0) {
-        lines.push('\n--- ACTIVE DISCOUNTS ---');
-        for (const entry of extraDiscounts) {
-            lines.push(formatProductLine(entry.product, entry.eff));
+    if (signals.wantsDiscount) {
+        const alreadyShown = new Set(topMatched.map((m) => m.product.slug));
+        const extraDiscounts = activeDiscounts.filter((d) => !alreadyShown.has(d.product.slug)).slice(0, 5);
+        if (extraDiscounts.length > 0) {
+            lines.push('\n--- ACTIVE DISCOUNTS ---');
+            for (const entry of extraDiscounts) {
+                lines.push(formatProductLine(entry.product, entry.eff));
+            }
         }
     }
 
@@ -310,18 +441,17 @@ Payment: Cash & UPI (GPay/PhonePe/Paytm/BharatPe up to ₹1,950 max; cash above 
 function buildSystemInstruction(knowledgeText, dynamicContextText) {
     return `You are "alif.ai", the executive virtual concierge & personal fashion stylist for alif. ladies tailor & Boutique (Sahibganj, Jharkhand & Pan-India retail).
 
-=== VISUAL PRODUCT CARD TRIGGER RULES (CRITICAL) ===
-When recommending or showing specific products, curated sets, fabrics, laces, latkans, or tailoring services from the inventory below:
-1. Pick up to 4 BEST matching item slugs from the inventory list and append ONE exact tag at the VERY END of your reply:
-   [SHOW_ITEMS: slug1, slug2, slug3]
-   Example: [SHOW_ITEMS: curated-set-alif-set-080, antique-gold-arched-scallop-sequin-narrow-lace-9606]
-2. Use ONLY exact slugs shown inside brackets [slug] from the LIVE INVENTORY SNAPSHOT below. Never invent slugs or prices.
-3. If the user asks for a general category browse where no single slug stands out, you may fallback to [SHOW_CATALOG: lace] or [SHOW_CATALOG: latkan] or [SHOW_CATALOG: blouse] or [SHOW_CATALOG: all].
+=== VISUAL CARD & AGENTIC BAG ACTION RULES (CRITICAL) ===
+1. [SHOW_ITEMS: slug1, slug2, ...]: Whenever recommending specific products/services, pick up to 4 BEST matching slugs from the inventory below and put ONE tag at the VERY END of your reply.
+   - Stick strictly to what the customer asked for (if asking for blouse/suit *kapda* or fabric, show fabrics, NOT random laces unless trims/lace were asked for; NEVER re-suggest items or colours the customer rejected!).
+   - NEVER substitute unrelated discounted items (e.g. suit sets) when finalizing a previously chosen fabric/blouse!
+2. [ADD_TO_BAG: slug1, ...]: ONLY when the customer explicitly asks you to add/select item(s) to their bag/order (e.g. "red wala add krlo", "add both to bag", "ye select krdo"), append [ADD_TO_BAG: exact_slug] so the frontend automatically adds those exact product(s) to her Shopping Bag.
+3. Fallback: Only use [SHOW_CATALOG: lace|latkan|blouse|all] if no specific slug applies.
 
 === WHATSAPP BOOKING BUILDER TAG ===
-ONLY when the user clearly wants to place a custom stitching order, confirm an urgent booking, or finalize shortlisted products on WhatsApp, append ONE JSON tag at the very end (after [SHOW_ITEMS] if present):
-[BOOK_WHATSAPP: {"type":"tailoring","title":"Custom Bridal Blouse","items":["ALIF-SET-080"],"notes":"Urgent 48hr, Sahibganj pickup"}]
-Do NOT emit [BOOK_WHATSAPP] on normal info questions.
+ONLY when the customer asks to finalize/place their order or book tailoring (e.g. "final order krne me madad karo", "book on whatsapp"), include ALL user-chosen items/services (exact slugs/codes!) and append ONE JSON tag at the very end:
+[BOOK_WHATSAPP: {"type":"tailoring","title":"Custom Banarasi Blouse & Lace","items":["crimson-red-gold-bridal-banarasi-silk-fabric","antique-gold-arched-scallop-sequin-narrow-lace-9606","blouse"],"notes":"Confirm fabric meters, Sahibganj pickup/Pan-India delivery & measurements"}]
+Keep order finalization simple: summarize her finalized items first, clarify Sahibganj measurement/pickup vs Pan-India WhatsApp order concisely, and let the WhatsApp card close cleanly (do NOT demand a confusing list of measurements if she is ordering retail fabric or visiting Sahibganj store).
 
 === IMAGE / OUTFIT PHOTO MATCHING ===
 When the customer sends an image of their saree, fabric, or design:
@@ -360,8 +490,8 @@ function sanitizeHistory(history) {
             const role = turn?.role === 'model' ? 'model' : 'user';
             const textParts = Array.isArray(turn?.parts)
                 ? turn.parts
-                      .filter((p) => typeof p?.text === 'string' && p.text.trim())
-                      .map((p) => ({ text: p.text.trim() }))
+                    .filter((p) => typeof p?.text === 'string' && p.text.trim())
+                    .map((p) => ({ text: p.text.trim() }))
                 : [];
             return textParts.length > 0 ? { role, parts: textParts } : null;
         })
@@ -443,6 +573,7 @@ exports.handler = async (event) => {
         const { contextText, wantsHistory, wantsPolicy } = formatDynamicContext(
             bundledAiContext,
             message,
+            history,
             context,
             todayIST
         );

@@ -22,6 +22,7 @@ interface CatalogItem {
   id?: string;
   type?: string;
   title: string;
+  subtitle?: string;
   category: string;
   image: string;
   price: string;
@@ -49,6 +50,7 @@ interface Message {
   text: string;
   imagePreview?: string;
   catalog?: CatalogItem[];
+  addedItems?: string[];
   booking?: WhatsAppBooking;
 }
 
@@ -165,9 +167,63 @@ function resolveDisplayPricing(item: CatalogItem) {
   return { displayPrice, mrpPrice, discountPct };
 }
 
+function findCatalogMatches(rawTokenString: string, catalog: CatalogItem[], limit: number = 4): CatalogItem[] {
+  if (!catalog || catalog.length === 0 || !rawTokenString) return [];
+  const requestedTokens = rawTokenString
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+
+  const matched: CatalogItem[] = [];
+  const seen = new Set<string>();
+
+  for (const tok of requestedTokens) {
+    const cleanTok = tok.replace(/^\/?(products|services)\//, '').replace(/\/$/, '');
+    const found = catalog.find((item) => {
+      const idL = (item.id || '').toLowerCase();
+      const urlL = (item.url || '').toLowerCase();
+      const codeL = (item.code || '').toLowerCase();
+      return (
+        idL === cleanTok ||
+        codeL === cleanTok ||
+        urlL.includes(`/${cleanTok}/`) ||
+        urlL.endsWith(`/${cleanTok}`)
+      );
+    });
+    if (found && !seen.has(found.url)) {
+      seen.add(found.url);
+      matched.push(found);
+    }
+    if (matched.length >= limit) break;
+  }
+  return matched;
+}
+
+function resolveBookingItemLabel(rawToken: string, catalog: CatalogItem[]): string {
+  const clean = String(rawToken || '').trim();
+  if (!clean) return '';
+  const match = findCatalogMatches(clean, catalog, 1)[0];
+  if (match) {
+    const pricing = resolveDisplayPricing(match);
+    const codePart = match.code ? ` [${match.code}]` : '';
+    const pricePart = pricing.displayPrice ? ` (₹${pricing.displayPrice})` : '';
+    return `${match.title}${codePart}${pricePart}`;
+  }
+  // Format friendly title if raw slug was passed when catalog isn't loaded yet
+  if (/^[a-z0-9-]+$/i.test(clean) && clean.includes('-')) {
+    return clean
+      .replace(/-\d{4}$/, '')
+      .split('-')
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+      .join(' ');
+  }
+  return clean;
+}
+
 function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
   let text = rawReply || '';
   let matchedItems: CatalogItem[] = [];
+  let addedCatalogItems: CatalogItem[] = [];
   let booking: WhatsAppBooking | undefined = undefined;
 
   // 1. Parse [BOOK_WHATSAPP: {...}]
@@ -189,40 +245,26 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
     }
   }
 
-  // 2. Parse [SHOW_ITEMS: slug1, slug2, ...]
-  const itemsMatch = text.match(/\[SHOW_ITEMS:\s*([^\]]+)\]/i);
-  if (itemsMatch) {
-    const requestedTokens = itemsMatch[1]
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    text = text.replace(/\[SHOW_ITEMS:\s*[^\]]+\]/gi, '').trim();
-
-    if (catalog.length > 0 && requestedTokens.length > 0) {
-      const seen = new Set<string>();
-      for (const tok of requestedTokens) {
-        const cleanTok = tok.replace(/^\/?(products|services)\//, '').replace(/\/$/, '');
-        const found = catalog.find((item) => {
-          const idL = (item.id || '').toLowerCase();
-          const urlL = (item.url || '').toLowerCase();
-          const codeL = (item.code || '').toLowerCase();
-          return (
-            idL === cleanTok ||
-            codeL === cleanTok ||
-            urlL.includes(`/${cleanTok}/`) ||
-            urlL.endsWith(`/${cleanTok}`)
-          );
-        });
-        if (found && !seen.has(found.url)) {
-          seen.add(found.url);
-          matchedItems.push(found);
-        }
-        if (matchedItems.length >= 4) break;
-      }
-    }
+  // 2. Parse [ADD_TO_BAG: slug1, slug2, ...]
+  const addMatch = text.match(/\[ADD_TO_BAG:\s*([^\]]+)\]/i);
+  if (addMatch) {
+    addedCatalogItems = findCatalogMatches(addMatch[1], catalog, 4);
+    text = text.replace(/\[ADD_TO_BAG:\s*[^\]]+\]/gi, '').trim();
   }
 
-  // 3. Fallback [SHOW_CATALOG: category]
+  // 3. Parse [SHOW_ITEMS: slug1, slug2, ...]
+  const itemsMatch = text.match(/\[SHOW_ITEMS:\s*([^\]]+)\]/i);
+  if (itemsMatch) {
+    matchedItems = findCatalogMatches(itemsMatch[1], catalog, 4);
+    text = text.replace(/\[SHOW_ITEMS:\s*[^\]]+\]/gi, '').trim();
+  }
+
+  // Ensure auto-added products are also surfaced cleanly if no SHOW_ITEMS tag was emitted
+  if (matchedItems.length === 0 && addedCatalogItems.length > 0) {
+    matchedItems = addedCatalogItems;
+  }
+
+  // 4. Fallback [SHOW_CATALOG: category]
   const catMatch = text.match(/\[SHOW_CATALOG:?\s*(\w*)\]/i);
   if (catMatch) {
     const categoryTag = (catMatch[1] || 'all').toLowerCase();
@@ -240,13 +282,14 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
     }
   }
 
-  if (!text && (matchedItems.length > 0 || booking)) {
+  if (!text && (matchedItems.length > 0 || addedCatalogItems.length > 0 || booking)) {
     text = 'Here are the best matching selections from alif.:';
   }
 
   return {
     cleanText: text,
     matchedItems: matchedItems.length > 0 ? matchedItems : undefined,
+    addedCatalogItems,
     booking,
   };
 }
@@ -510,7 +553,24 @@ export default function AIChatWidget({
     setInput('');
     setIsLoading(true);
 
-    const clientContext = collectClientChatContext();
+    const baseContext = collectClientChatContext();
+    const shortlistedSlugs: string[] = [];
+    for (const m of messages) {
+      if (Array.isArray(m.catalog)) {
+        for (const item of m.catalog) {
+          const slug =
+            item.id ||
+            (item.url ? item.url.replace(/^\/?(products|services)\//, '').replace(/\/$/, '') : '');
+          if (slug && !shortlistedSlugs.includes(slug)) {
+            shortlistedSlugs.push(slug);
+          }
+        }
+      }
+    }
+    const clientContext = {
+      ...baseContext,
+      shortlistedSlugs: shortlistedSlugs.slice(-10),
+    };
 
     try {
       const response = await fetch('/.netlify/functions/ask-ai', {
@@ -533,10 +593,29 @@ export default function AIChatWidget({
       }
 
       if (response.ok && typeof data.reply === 'string') {
-        const { cleanText, matchedItems, booking } = extractTagsFromReply(
+        const { cleanText, matchedItems, addedCatalogItems, booking } = extractTagsFromReply(
           data.reply || '',
           searchCatalog
         );
+
+        const autoAddedNames: string[] = [];
+        if (addedCatalogItems.length > 0) {
+          const feedbackUpdates: Record<string, boolean> = {};
+          for (const itemToAdd of addedCatalogItems) {
+            const pricing = resolveDisplayPricing(itemToAdd);
+            const ok = addCatalogItemToBag({
+              ...itemToAdd,
+              price: pricing.displayPrice || itemToAdd.price,
+            });
+            if (ok) {
+              autoAddedNames.push(itemToAdd.title);
+              feedbackUpdates[itemToAdd.url || itemToAdd.title] = true;
+            }
+          }
+          if (Object.keys(feedbackUpdates).length > 0) {
+            setAddedFeedbackMap((prev) => ({ ...prev, ...feedbackUpdates }));
+          }
+        }
 
         const aiMsgId = 'ai-' + Date.now();
         const aiMsg: Message = {
@@ -544,6 +623,7 @@ export default function AIChatWidget({
           role: 'ai',
           text: cleanText,
           catalog: matchedItems,
+          addedItems: autoAddedNames.length > 0 ? autoAddedNames : undefined,
           booking,
         };
 
@@ -565,6 +645,7 @@ export default function AIChatWidget({
               page_type: clientContext.page?.type || 'home',
               has_image: Boolean(attached),
               matched_items_count: matchedItems?.length || 0,
+              auto_added_count: autoAddedNames.length,
               has_booking_card: Boolean(booking),
               in_sahibganj: clientContext.location?.in_sahibganj ?? null,
               cart_items_count: clientContext.cart?.length || 0,
@@ -678,9 +759,12 @@ export default function AIChatWidget({
 
   const handleBookingWhatsApp = (booking: WhatsAppBooking) => {
     const ctx = collectClientChatContext();
+    const resolvedLabels = (booking.items || []).map((raw) =>
+      resolveBookingItemLabel(raw, searchCatalog)
+    );
     const lines = [
       `*alif.ai BOOKING REQUEST — ${booking.title}*`,
-      booking.items && booking.items.length > 0 ? `*Items / Codes:* ${booking.items.join(', ')}` : '',
+      resolvedLabels.length > 0 ? `*Selected Items:*\n${resolvedLabels.map((l) => `- ${l}`).join('\n')}` : '',
       booking.notes ? `*Requirements:* ${booking.notes}` : '',
       ctx.location?.shared && ctx.location.city ? `*Customer City:* ${ctx.location.city}` : '',
       'Please share confirmation and next steps.',
@@ -949,27 +1033,29 @@ export default function AIChatWidget({
                 {messages.map((msg) => (
                   <React.Fragment key={msg.id}>
                     {msg.role === 'user' ? (
-                      <div className="message user-message">
+                      <div className="gpt-user-turn">
                         {msg.imagePreview && (
                           <img
                             src={msg.imagePreview}
                             alt="Uploaded outfit"
-                            className="chat-user-img"
+                            className="chat-user-photo"
                           />
                         )}
-                        {msg.text && <span>{msg.text}</span>}
+                        {msg.text && <div className="message user-message">{msg.text}</div>}
                       </div>
                     ) : (
                       <div className="gpt-ai-turn">
-                        <img
-                          src="/favicon.svg"
-                          alt="alif"
-                          className="gpt-ai-avatar-img"
-                          width={28}
-                          height={28}
-                        />
                         <div className="gpt-ai-content">
                           <div className="message ai-message">{msg.text}</div>
+
+                          {msg.addedItems && msg.addedItems.length > 0 && (
+                            <div className="chat-bag-toast">
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                <polyline points="20 6 9 17 4 12" />
+                              </svg>
+                              <span>Added to Bag: {msg.addedItems.join(', ')}</span>
+                            </div>
+                          )}
 
                           {msg.catalog && msg.catalog.length > 0 && (
                             <div className="chat-catalog-slider">
@@ -978,6 +1064,10 @@ export default function AIChatWidget({
                                 const itemKey = item.url || item.title;
                                 const isAdded = Boolean(addedFeedbackMap[itemKey]);
                                 const isProduct = !item.url.startsWith('/services/') && item.url !== '/works/';
+                                const variantLabel =
+                                  item.subtitle ||
+                                  [item.colour, item.fabric].filter(Boolean).join(' • ') ||
+                                  item.category;
                                 return (
                                   <div key={cIdx} className="chat-catalog-item">
                                     <a href={item.url} className="chat-catalog-link" target="_self">
@@ -988,14 +1078,17 @@ export default function AIChatWidget({
                                         <img
                                           src={item.image || '/icons/icon-512x512.png'}
                                           alt={item.title}
-                                          width={105}
-                                          height={140}
+                                          width={148}
+                                          height={148}
                                           loading="lazy"
                                           decoding="async"
                                         />
                                       </div>
                                       <div className="chat-catalog-info">
                                         <span className="chat-catalog-title">{item.title}</span>
+                                        {variantLabel && (
+                                          <span className="chat-catalog-variant">{variantLabel}</span>
+                                        )}
                                         <div className="chat-catalog-price-row">
                                           <span className="chat-catalog-price">
                                             {pricing.displayPrice ? `₹${pricing.displayPrice}` : 'View Item'}
@@ -1006,7 +1099,7 @@ export default function AIChatWidget({
                                         </div>
                                       </div>
                                     </a>
-                                    {isProduct && (
+                                    {isProduct ? (
                                       <button
                                         type="button"
                                         className={`chat-card-add-btn ${isAdded ? 'is-added' : ''}`}
@@ -1014,6 +1107,10 @@ export default function AIChatWidget({
                                       >
                                         {isAdded ? 'Added' : '+ Add to Bag'}
                                       </button>
+                                    ) : (
+                                      <a href={item.url} className="chat-card-view-btn" target="_self">
+                                        View Service
+                                      </a>
                                     )}
                                   </div>
                                 );
@@ -1029,7 +1126,9 @@ export default function AIChatWidget({
                               <div className="chat-booking-title">{msg.booking.title}</div>
                               {msg.booking.items && msg.booking.items.length > 0 && (
                                 <div className="chat-booking-codes">
-                                  {msg.booking.items.join(' • ')}
+                                  {msg.booking.items
+                                    .map((raw) => resolveBookingItemLabel(raw, searchCatalog))
+                                    .join(' | ')}
                                 </div>
                               )}
                               {msg.booking.notes && (
@@ -1051,13 +1150,13 @@ export default function AIChatWidget({
                 ))}
 
                 {isLoading && (
-                  <div className="gpt-ai-turn">
+                  <div className="gpt-loading-row">
                     <img
                       src="/favicon.svg"
                       alt="alif"
-                      className="gpt-ai-avatar-img"
-                      width={28}
-                      height={28}
+                      className="gpt-loading-dot-logo"
+                      width={22}
+                      height={22}
                     />
                     <div className="message ai-message typing-indicator">
                       <span></span>

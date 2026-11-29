@@ -92,6 +92,7 @@ export async function buildSearchItems() {
         id: s.id,
         type: 'service',
         title: s.data.title,
+        subtitle: s.data.category || 'Tailoring Service',
         category: s.data.category || 'Tailoring Service',
         image: getThumbUrl(s.data.image),
         price: p.final_price !== null ? `${p.final_price}` : '',
@@ -108,10 +109,16 @@ export async function buildSearchItems() {
         p.data.offer_price,
         p.data.offer_end_date
       );
+      const variantSubtitle = [p.data.colour, p.data.work || p.data.fabric || p.data.category]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(' • ');
       return {
         id: p.id,
         type: 'product',
         title: p.data.title,
+        subtitle: variantSubtitle,
         category: p.data.category || 'Lace & Latkan',
         image: getThumbUrl(p.data.image),
         price: pricing.final_price !== null ? `${pricing.final_price}` : '',
