@@ -246,7 +246,10 @@ function updateBottomNavActive() {
 function updateCartBadges() {
     try {
         const savedCart = JSON.parse(localStorage.getItem('alif_cart') || '[]');
-        const count = savedCart.reduce((sum, item) => sum + (item.quantity || 1), 0);
+        const count = savedCart.reduce((sum, item) => {
+            const q = Number(item.quantity || 1);
+            return sum + (Number.isInteger(q) && q >= 1 ? q : 1);
+        }, 0);
         const badge1 = document.getElementById('cartCount');
         const badge2 = document.getElementById('cartCountMobile');
         if (badge1) badge1.innerText = count;

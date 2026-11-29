@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   collectClientChatContext,
   addCatalogItemToBag,
+  removeCatalogItemFromBag,
   openWhatsAppWithText,
   compressOutfitImage,
 } from '../scripts/chatContext.js';
@@ -34,6 +35,8 @@ interface CatalogItem {
   code?: string;
   colour?: string;
   fabric?: string;
+  size?: string;
+  role?: string;
   description?: string;
 }
 
@@ -51,6 +54,7 @@ interface Message {
   imagePreview?: string;
   catalog?: CatalogItem[];
   addedItems?: string[];
+  removedItems?: string[];
   booking?: WhatsAppBooking;
 }
 
@@ -220,10 +224,60 @@ function resolveBookingItemLabel(rawToken: string, catalog: CatalogItem[]): stri
   return clean;
 }
 
+interface BagActionEntry {
+  rawToken: string;
+  item: CatalogItem | null;
+  qty: number;
+}
+
+function compactProductLabel(rawTitle: string): string {
+  const cleaned = String(rawTitle || '')
+    .replace(/\s*\([^)]*\)/g, ' ')
+    .replace(/\s*-\s*\d+(?:\.\d+)?\s*(?:m|mtr|meter|meters|pc|pcs|piece)\b.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return String(rawTitle || '').trim();
+  const words = cleaned.split(/\s+/).filter((w) => w && w !== '&' && w !== '/');
+  if (words.length <= 4) return cleaned;
+  return `${words[0]} ${words[1]} ${words[words.length - 2]} ${words[words.length - 1]}`;
+}
+
+function isPerMeterItem(item: CatalogItem): boolean {
+  const sizeOrTitle = `${item.size || ''} ${item.title || ''}`;
+  return /\b(?:1\s*m(?:eter|tr)?|per\s*m(?:eter|tr)?)\b/i.test(sizeOrTitle);
+}
+
+function parseBagActionEntries(rawTokenString: string, catalog: CatalogItem[]): BagActionEntry[] {
+  if (!rawTokenString) return [];
+  const parts = rawTokenString
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const out: BagActionEntry[] = [];
+
+  for (const part of parts) {
+    const segs = part.split(':');
+    let idTok = part;
+    let qty = 1;
+    if (segs.length >= 2) {
+      const maybeQty = Number(segs[segs.length - 1].trim());
+      if (Number.isFinite(maybeQty) && maybeQty > 0 && maybeQty <= 100) {
+        qty = Math.round(maybeQty * 100) / 100;
+        idTok = segs.slice(0, -1).join(':').trim();
+      }
+    }
+    const cleanId = idTok.replace(/^\/?(products|services)\//, '').replace(/\/$/, '').trim();
+    const matched = findCatalogMatches(cleanId, catalog, 1)[0] || null;
+    out.push({ rawToken: cleanId || idTok, item: matched, qty });
+  }
+  return out;
+}
+
 function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
   let text = rawReply || '';
   let matchedItems: CatalogItem[] = [];
-  let addedCatalogItems: CatalogItem[] = [];
+  const removedEntries: BagActionEntry[] = [];
+  const addedEntries: BagActionEntry[] = [];
   let booking: WhatsAppBooking | undefined = undefined;
 
   // 1. Parse [BOOK_WHATSAPP: {...}]
@@ -245,12 +299,29 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
     }
   }
 
-  // 2. Parse [ADD_TO_BAG: slug1, slug2, ...]
-  const addMatch = text.match(/\[ADD_TO_BAG:\s*([^\]]+)\]/i);
-  if (addMatch) {
-    addedCatalogItems = findCatalogMatches(addMatch[1], catalog, 4);
+  // 2a. Parse [REMOVE_FROM_BAG: slug1, slug2, ...]
+  for (const remMatch of text.matchAll(/\[REMOVE_FROM_BAG:\s*([^\]]+)\]/gi)) {
+    removedEntries.push(...parseBagActionEntries(remMatch[1], catalog));
+  }
+  if (removedEntries.length > 0) {
+    text = text.replace(/\[REMOVE_FROM_BAG:\s*[^\]]+\]/gi, '').trim();
+  }
+
+  // 2b. Parse [ADD_TO_BAG: slug1[:qty], slug2[:qty], ...]
+  for (const addMatch of text.matchAll(/\[ADD_TO_BAG:\s*([^\]]+)\]/gi)) {
+    for (const entry of parseBagActionEntries(addMatch[1], catalog)) {
+      if (entry.item) {
+        addedEntries.push(entry);
+      }
+    }
+  }
+  if (addedEntries.length > 0) {
     text = text.replace(/\[ADD_TO_BAG:\s*[^\]]+\]/gi, '').trim();
   }
+
+  const addedCatalogItems = addedEntries
+    .map((e) => e.item)
+    .filter((item): item is CatalogItem => Boolean(item));
 
   // 3. Parse [SHOW_ITEMS: slug1, slug2, ...]
   const itemsMatch = text.match(/\[SHOW_ITEMS:\s*([^\]]+)\]/i);
@@ -282,7 +353,7 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
     }
   }
 
-  // 5. Defensive Sanitizer: Convert any leaked [slug] or SKU codes into readable clickable links
+  // 5. Defensive Sanitizer: Convert any leaked [slug] or SKU codes into compact clickable links
   if (text) {
     // Strip trailing "(Code: ALIF-...)" or "(ALIF-...)" when adjacent to product title
     text = text.replace(/\s*\(\s*(?:Code:\s*)?(ALIF-[A-Z0-9-]+)\s*\)/gi, (full, codeTok) => {
@@ -290,29 +361,30 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
       return m ? '' : full;
     });
 
-    // Convert leftover bracketed IDs like [curated-set-alif-set-085] or [ALIF-SET-085] into markdown links (avoiding existing [label](url))
+    // Convert leftover bracketed IDs like [curated-set-alif-set-085] or [ALIF-SET-085] into compact markdown links
     text = text.replace(/\[([a-z0-9]+-[a-z0-9-]+)\](?!\s*\()/gi, (_m, idCandidate) => {
       const cleanMatch = findCatalogMatches(idCandidate, catalog, 1)[0];
-      return cleanMatch ? `[${cleanMatch.title}](${cleanMatch.url})` : '';
+      return cleanMatch ? `[${compactProductLabel(cleanMatch.title)}](${cleanMatch.url})` : '';
     });
 
-    // Convert bare standalone ALIF codes outside links into clickable product name links
-    text = text.replace(/\b(ALIF-(?:SET|LC|LT|FB|PD)-\d+[A-Z0-9]*)\b(?![^\[]*\]\()/gi, (codeTok) => {
+    // Convert bare standalone ALIF codes outside links into compact clickable product name links
+    text = text.replace(/\b(ALIF-(?:SET|LC|LT|FB|PD|DP)-\d+[A-Z0-9]*)\b(?![^\[]*\]\()/gi, (codeTok) => {
       const cleanMatch = findCatalogMatches(codeTok, catalog, 1)[0];
-      return cleanMatch ? `[${cleanMatch.title}](${cleanMatch.url})` : codeTok;
+      return cleanMatch ? `[${compactProductLabel(cleanMatch.title)}](${cleanMatch.url})` : codeTok;
     });
 
     text = text.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  if (!text && (matchedItems.length > 0 || addedCatalogItems.length > 0 || booking)) {
+  if (!text && (matchedItems.length > 0 || addedEntries.length > 0 || removedEntries.length > 0 || booking)) {
     text = 'Here are the best matching selections from alif.:';
   }
 
   return {
     cleanText: text,
     matchedItems: matchedItems.length > 0 ? matchedItems : undefined,
-    addedCatalogItems,
+    addedEntries,
+    removedEntries,
     booking,
   };
 }
@@ -349,7 +421,6 @@ function linkifyPlainSegment(
   }
 
   const before = segment.slice(0, bestIdx);
-  const matchedText = segment.slice(bestIdx, bestIdx + bestLen);
   const after = segment.slice(bestIdx + bestLen);
 
   return [
@@ -361,7 +432,7 @@ function linkifyPlainSegment(
       target="_self"
       onClick={onNavigate}
     >
-      {matchedText}
+      {compactProductLabel(bestItem.title)}
     </a>,
     ...linkifyPlainSegment(after, candidates, onNavigate, `${keyPrefix}-n`),
   ];
@@ -407,12 +478,14 @@ function renderFormattedAiText(
       const href = match[2].trim();
       const isInternal = href.startsWith('/');
 
-      // Replace SKU codes or slugs inside [label](url) with the human product name
+      // Replace SKU codes, slugs, or verbose catalog titles inside [label](url) with compact names
       if (/^(?:ALIF-[A-Z0-9-]+|[a-z0-9]+(?:-[a-z0-9]+){2,})$/i.test(label)) {
         const matched = findCatalogMatches(href, catalog, 1)[0] || findCatalogMatches(label, catalog, 1)[0];
         if (matched?.title) {
-          label = matched.title;
+          label = compactProductLabel(matched.title);
         }
+      } else if (isInternal && (label.length > 40 || /\([^)]*\)/.test(label) || /-\s*\d+\s*(?:m|mtr|meter)/i.test(label))) {
+        label = compactProductLabel(label);
       }
 
       nodes.push(
@@ -793,28 +866,49 @@ export default function AIChatWidget({
       }
 
       if (response.ok && typeof data.reply === 'string') {
-        const { cleanText, matchedItems, addedCatalogItems, booking } = extractTagsFromReply(
+        const { cleanText, matchedItems, addedEntries, removedEntries, booking } = extractTagsFromReply(
           data.reply || '',
           searchCatalog
         );
 
+        const removedNames: string[] = [];
+        const feedbackUpdates: Record<string, boolean> = {};
+
+        if (removedEntries.length > 0) {
+          for (const remEntry of removedEntries) {
+            const removedTitle = removeCatalogItemFromBag(remEntry.item || remEntry.rawToken);
+            if (removedTitle) {
+              removedNames.push(compactProductLabel(removedTitle));
+              if (remEntry.item) {
+                feedbackUpdates[remEntry.item.url || remEntry.item.title] = false;
+              }
+            }
+          }
+        }
+
         const autoAddedNames: string[] = [];
-        if (addedCatalogItems.length > 0) {
-          const feedbackUpdates: Record<string, boolean> = {};
-          for (const itemToAdd of addedCatalogItems) {
+        if (addedEntries.length > 0) {
+          for (const { item: itemToAdd, qty } of addedEntries) {
+            if (!itemToAdd) continue;
             const pricing = resolveDisplayPricing(itemToAdd);
-            const ok = addCatalogItemToBag({
-              ...itemToAdd,
-              price: pricing.displayPrice || itemToAdd.price,
-            });
+            const ok = addCatalogItemToBag(
+              {
+                ...itemToAdd,
+                price: pricing.displayPrice || itemToAdd.price,
+              },
+              qty
+            );
             if (ok) {
-              autoAddedNames.push(itemToAdd.title);
+              const unitSuffix = isPerMeterItem(itemToAdd) ? 'm' : 'x';
+              const shortTitle = compactProductLabel(itemToAdd.title);
+              autoAddedNames.push(qty !== 1 ? `${shortTitle} (${qty}${unitSuffix})` : shortTitle);
               feedbackUpdates[itemToAdd.url || itemToAdd.title] = true;
             }
           }
-          if (Object.keys(feedbackUpdates).length > 0) {
-            setAddedFeedbackMap((prev) => ({ ...prev, ...feedbackUpdates }));
-          }
+        }
+
+        if (Object.keys(feedbackUpdates).length > 0) {
+          setAddedFeedbackMap((prev) => ({ ...prev, ...feedbackUpdates }));
         }
 
         const aiMsgId = 'ai-' + Date.now();
@@ -824,6 +918,7 @@ export default function AIChatWidget({
           text: cleanText,
           catalog: matchedItems,
           addedItems: autoAddedNames.length > 0 ? autoAddedNames : undefined,
+          removedItems: removedNames.length > 0 ? removedNames : undefined,
           booking,
         };
 
@@ -1333,6 +1428,16 @@ export default function AIChatWidget({
                             )}
                           </div>
 
+                          {msg.removedItems && msg.removedItems.length > 0 && (
+                            <div className="chat-bag-toast chat-bag-toast-removed">
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                <line x1="18" y1="6" x2="6" y2="18" />
+                                <line x1="6" y1="6" x2="18" y2="18" />
+                              </svg>
+                              <span>Removed from Bag: {msg.removedItems.join(', ')}</span>
+                            </div>
+                          )}
+
                           {msg.addedItems && msg.addedItems.length > 0 && (
                             <div className="chat-bag-toast">
                               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
@@ -1349,6 +1454,7 @@ export default function AIChatWidget({
                                 const itemKey = item.url || item.title;
                                 const isAdded = Boolean(addedFeedbackMap[itemKey]);
                                 const isProduct = !item.url.startsWith('/services/') && item.url !== '/works/';
+                                const showMeterUnit = isProduct && Boolean(pricing.displayPrice) && isPerMeterItem(item);
                                 const variantLabel =
                                   item.subtitle ||
                                   [item.colour, item.fabric].filter(Boolean).join(' • ') ||
@@ -1383,6 +1489,9 @@ export default function AIChatWidget({
                                           <span className="chat-catalog-price">
                                             {pricing.displayPrice ? `₹${pricing.displayPrice}` : 'View Item'}
                                           </span>
+                                          {showMeterUnit && (
+                                            <span className="chat-catalog-unit">/ mtr</span>
+                                          )}
                                           {pricing.mrpPrice && (
                                             <del className="chat-catalog-mrp">₹{pricing.mrpPrice}</del>
                                           )}

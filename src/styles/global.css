@@ -2058,6 +2058,12 @@ body.chat-active {
     font-weight: 500;
 }
 
+.chat-bag-toast-removed {
+    background: #FAF6F5;
+    border-color: rgba(0, 0, 0, 0.12);
+    color: #555555;
+}
+
 /* Mid-Conversation Quick Chips Drawer (+ trigger) */
 .gpt-quick-drawer {
     display: flex;
@@ -2206,6 +2212,12 @@ body.chat-active {
     font-size: 0.78rem;
     font-weight: 600;
     color: #111111;
+}
+
+.chat-catalog-unit {
+    font-size: 0.64rem;
+    font-weight: 500;
+    color: #666666;
 }
 
 .chat-catalog-mrp {

@@ -188,6 +188,72 @@ function extractDesiredColourTerms(queryText, history, rejectedTokens) {
     return activeTerms;
 }
 
+function inferRoleFromProduct(p) {
+    if (p.role) return p.role;
+    const s = String(p.slug || '').toLowerCase();
+    const t = String(p.title || '').toLowerCase();
+    const c = String(p.category || '').toLowerCase();
+    const i = String(p.ideal_for || '').toLowerCase();
+    if (c.includes('curated') || s.startsWith('curated-set-')) return 'curated-set';
+    if (c === 'dupatta' || t.includes('dupatta')) return 'dupatta';
+    if (c === 'lace' || t.includes('lace')) return 'lace';
+    if (c === 'latkan' || t.includes('latkan')) return 'latkan';
+    if (s.includes('bottom-fabric') || t.includes('bottom fabric')) return 'bottom-fabric';
+    if (s.includes('top-fabric') || t.includes('top fabric') || t.includes('blouse piece') || (!t.includes('bottom') && /\b(blouses|kurtis|tops)\b/.test(i))) return 'top-fabric';
+    return 'fabric';
+}
+
+function detectComponentIntent(queryText, history) {
+    const q = String(queryText || '').toLowerCase();
+    const isTailoringQuery = /\b(silai|stitch|stitching|tailor|urgent|rate|price\s+kitna)\b/i.test(q) && !/\b(kapda|fabric|piece|meter|mtr)\b/i.test(q);
+    let requestedRole = null;
+
+    if (!isTailoringQuery) {
+        if (/\b(?:top|blouse|kurti|choli)\b\s*(?:ke\s+liye|ka\s+kapda|fabric|piece|chahiye|dikhao|dikha)|(?:alag\s+se|sirf)\s*(?:top|blouse|kurti)/i.test(q)) {
+            requestedRole = 'top-fabric';
+        } else if (/\b(?:dupatta|chunni|odhni)\b\s*(?:ke\s+liye|dikhao|dikha|chahiye|match|matching)|(?:sath\s+ka\s+dupatta|is\s+dupatte?)/i.test(q)) {
+            requestedRole = 'dupatta';
+        } else if (/\b(?:bottom|palazzo|salwar|gharara|sharara|skirt)\b\s*(?:ke\s+liye|ka\s+kapda|fabric|chahiye|dikhao|dikha)/i.test(q)) {
+            requestedRole = 'bottom-fabric';
+        } else if (/\b(lace|laces|border|kinari)\b/i.test(q) && !/\b(top|bottom|suit\s*set)\b/i.test(q)) {
+            requestedRole = 'lace';
+        } else if (/\b(latkan|latkans|tassel|dori)\b/i.test(q)) {
+            requestedRole = 'latkan';
+        } else if (/\b(curated\s+set|suit\s+set|ready\s+set)\b/i.test(q) && !/\b(nahi|nhi|mat)\b/i.test(q)) {
+            requestedRole = 'curated-set';
+        } else if (/\b(top|kurti|choli)\b/i.test(q) && !/\b(bottom|dupatta|set)\b/i.test(q)) {
+            requestedRole = 'top-fabric';
+        } else if (/\b(dupatta|chunni)\b/i.test(q) && !/\b(top|bottom|set)\b/i.test(q)) {
+            requestedRole = 'dupatta';
+        } else if (/\b(bottom|palazzo|salwar)\b/i.test(q) && !/\b(top|dupatta|set)\b/i.test(q)) {
+            requestedRole = 'bottom-fabric';
+        }
+    }
+
+    const rejectedRoles = new Set();
+    const userTexts = [
+        ...(Array.isArray(history) ? history.filter((h) => h?.role === 'user').slice(-4).map((h) => (h.parts || []).map((p) => p.text || '').join(' ')) : []),
+        q
+    ];
+    for (const ut of userTexts) {
+        const lower = String(ut).toLowerCase();
+        if (/\b(?:curated\s+set|suit\s*(?:ka\s*)?set)\b[^.!?\n]{0,25}\b(?:nahi|nhi|mat|not|chhod)\b|\b(?:set)\b\s+(?:nahi|nhi)\b/i.test(lower)) {
+            rejectedRoles.add('curated-set');
+        }
+        if (/\btop\b\s+(?:nahi|nhi)\b|\bye\s+top\s+nhi\b/i.test(lower)) {
+            // Note: "ye top nhi h" means previous card wasn't top, not rejecting top role itself
+            if (!/\byeh?\s+top\s+n[ah]+i\s+h/i.test(lower)) {
+                rejectedRoles.add('top-fabric');
+            }
+        }
+    }
+    if (requestedRole === 'curated-set') {
+        rejectedRoles.delete('curated-set');
+    }
+
+    return { requestedRole, rejectedRoles };
+}
+
 function extractSearchSignals(queryText, history, pageContext, clientContext) {
     const historyUserText = Array.isArray(history)
         ? history
@@ -224,7 +290,7 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
     }
 
     const qLower = (queryText || '').toLowerCase();
-    const wantsDiscount = /\b(discount|offer|offers|sale|deal|deals|off|sasta|saste|cheap|promo|combo|curated)\b/i.test(qLower);
+    const wantsDiscount = /\b(discount|offer|offers|sale|deal|deals|off|sasta|saste|cheap|promo|combo|curated|budget)\b/i.test(qLower);
     const wantsFabricOnly =
         /\b(kapda|kapde|fabric|cloth|material)\b/i.test(`${qLower} ${combinedHistory}`) &&
         !/\b(lace|latkan|border|trim|piping|button)\b/i.test(qLower);
@@ -242,6 +308,7 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
 
     const rejectedTokens = extractRejectedTokens(history, queryText);
     const desiredColourTerms = extractDesiredColourTerms(queryText, history, rejectedTokens);
+    const { requestedRole, rejectedRoles } = detectComponentIntent(queryText, history);
     const shortlistedSlugs = new Set(
         Array.isArray(clientContext?.shortlistedSlugs)
             ? clientContext.shortlistedSlugs.map((s) => String(s).toLowerCase())
@@ -257,6 +324,8 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
         maxBudget,
         rejectedTokens,
         desiredColourTerms,
+        requestedRole,
+        rejectedRoles,
         shortlistedSlugs,
         rawQuery: qLower
     };
@@ -277,18 +346,46 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
         const catLower = String(p.category || '').toLowerCase();
         const colourLower = String(p.colour || '').toLowerCase();
         const fabricLower = String(p.fabric || '').toLowerCase();
-        const searchBlob = `${slugLower} ${codeLower} ${titleLower} ${catLower} ${colourLower} ${fabricLower} ${p.work || ''} ${p.pattern || ''} ${p.ideal_for || ''} ${p.combo_summary || ''}`.toLowerCase();
+        const idealLower = String(p.ideal_for || '').toLowerCase();
+        const itemRole = inferRoleFromProduct(p);
+        const searchBlob = `${slugLower} ${codeLower} ${titleLower} ${catLower} ${colourLower} ${fabricLower} ${p.work || ''} ${p.pattern || ''} ${idealLower} ${p.combo_summary || ''}`.toLowerCase();
 
-        // Hard suppress items rejected by the user in this chat
-        let isRejected = false;
-        for (const rTok of signals.rejectedTokens) {
-            if (colourLower.includes(rTok) || titleLower.includes(rTok) || slugLower.includes(rTok)) {
-                isRejected = true;
-                break;
+        // Hard suppress items or roles explicitly rejected by the user
+        let isRejected = signals.rejectedRoles.has(itemRole);
+        if (!isRejected) {
+            for (const rTok of signals.rejectedTokens) {
+                if (colourLower.includes(rTok) || titleLower.includes(rTok) || slugLower.includes(rTok) || fabricLower.includes(rTok)) {
+                    isRejected = true;
+                    break;
+                }
             }
         }
         if (isRejected) {
             score -= 220;
+        }
+
+        // Component-role matching so asking for "top" or "dupatta" doesn't get drowned by bottoms/sets
+        if (!isRejected && signals.requestedRole) {
+            if (itemRole === signals.requestedRole) {
+                score += 78;
+            } else if (
+                signals.requestedRole === 'top-fabric' &&
+                itemRole === 'fabric' &&
+                /\b(blouse|kurti|top|jacket)\b/.test(idealLower) &&
+                !titleLower.includes('bottom') &&
+                !titleLower.includes('dupatta')
+            ) {
+                score += 52;
+            } else if (
+                signals.requestedRole === 'bottom-fabric' &&
+                itemRole === 'fabric' &&
+                !titleLower.includes('top') &&
+                !titleLower.includes('dupatta')
+            ) {
+                score += 36;
+            } else {
+                score -= 55;
+            }
         }
 
         // Strict active colour constraint weighting (primary colour leads over two-tone accents)
@@ -311,11 +408,16 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
             else score -= 24;
         }
 
-        // Exact code, slug, page, or conversation shortlist continuity boost
-        if (codeLower && signals.rawQuery.includes(codeLower)) score += 120;
-        if (slugLower && signals.rawQuery.includes(slugLower)) score += 100;
+        // Exact code, slug, or active page match
+        if (codeLower && signals.rawQuery.includes(codeLower)) score += 130;
+        if (slugLower && signals.rawQuery.includes(slugLower)) score += 110;
         if (pageSlug && slugLower === pageSlug) score += 85;
-        if (!isRejected && signals.shortlistedSlugs.has(slugLower)) score += 48;
+
+        // Only carry shortlist boost when user isn't specifically switching to a different component role
+        const roleCompatibleWithShortlist = !signals.requestedRole || itemRole === signals.requestedRole;
+        if (!isRejected && roleCompatibleWithShortlist && signals.shortlistedSlugs.has(slugLower)) {
+            score += 34;
+        }
 
         for (const tok of signals.tokens) {
             if (titleLower.includes(tok)) score += 14;
@@ -324,8 +426,10 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
         }
 
         for (const hTok of signals.historyTokens) {
-            if (titleLower.includes(hTok) || colourLower.includes(hTok) || fabricLower.includes(hTok)) {
-                score += 4;
+            if (colourLower.includes(hTok) || fabricLower.includes(hTok)) {
+                score += 5;
+            } else if (titleLower.includes(hTok) && roleCompatibleWithShortlist) {
+                score += 2;
             }
         }
 
@@ -353,7 +457,7 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
             score -= 6;
         }
 
-        scored.push({ product: p, eff, score, isRejected });
+        scored.push({ product: p, eff, score, isRejected, itemRole });
     }
 
     scored.sort((a, b) => {
@@ -364,16 +468,19 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
     return scored;
 }
 
-function formatProductLine(p, eff) {
+function formatProductLine(p, eff, statusNote = '') {
+    const isMeterCut = /\b(meter|1\s*mt|mtr)\b/i.test(String(p.size || ''));
+    const unitSuffix = isMeterCut ? '/meter' : '';
     const priceText = eff.activeOfferPrice !== null && eff.mrp !== null
-        ? `MRP ₹${eff.mrp} -> Offer ₹${eff.activeOfferPrice} (-${eff.activeDiscountPct}%${eff.endDate ? `, ends ${eff.endDate}` : ''})`
+        ? `MRP ₹${eff.mrp} -> Offer ₹${eff.activeOfferPrice}${unitSuffix} (-${eff.activeDiscountPct}%${eff.endDate ? `, ends ${eff.endDate}` : ''})`
         : eff.activePrice !== null
-            ? `₹${eff.activePrice}`
+            ? `₹${eff.activePrice}${unitSuffix}`
             : 'Price on inquiry';
 
     const attrs = [p.colour, p.fabric, p.work, p.size].filter(Boolean).join(', ');
-    const comboNote = p.combo_summary ? ` | Includes: ${p.combo_summary.slice(0, 95)}` : '';
-    return `- ${p.title} | ${p.category} | ${priceText}${attrs ? ` | ${attrs}` : ''}${comboNote} | url: ${p.url} | card_id: ${p.slug}`;
+    const comboNote = p.combo_summary ? ` | Includes FULL: ${p.combo_summary.slice(0, 260)}` : '';
+    const flagNote = statusNote ? ` | ${statusNote}` : '';
+    return `- ${p.title} | ${p.category} | ${priceText}${attrs ? ` | ${attrs}` : ''}${comboNote}${flagNote} | url: ${p.url} | card_id: ${p.slug}`;
 }
 
 function formatDynamicContext(ctxData, message, history, clientContext, todayIST) {
@@ -433,27 +540,44 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
 
     if (cartCtx.length > 0) {
         lines.push(
-            `Bag (${cartCtx.length}): ` +
+            `CUSTOMER BAG (${cartCtx.length} items): ` +
             cartCtx
-                .slice(0, 6)
-                .map((c) => `${c.quantity || 1}x ${c.title}${c.code ? ` [${c.code}]` : ''}`)
+                .slice(0, 8)
+                .map((c) => {
+                    const cId = String(c.id || '').toLowerCase();
+                    const cCode = String(c.code || '').toLowerCase();
+                    const cTitle = String(c.title || '').toLowerCase();
+                    const matched = products.find((p) =>
+                        (cId && String(p.slug || '').toLowerCase() === cId) ||
+                        (cCode && String(p.code || '').toLowerCase() === cCode) ||
+                        (cTitle && String(p.title || '').toLowerCase() === cTitle)
+                    );
+                    const cardId = matched?.slug || c.id || c.code || '';
+                    return `${c.quantity || 1}x ${c.title}${cardId ? ` [card_id: ${cardId}]` : ''}`;
+                })
                 .join('; ')
         );
     }
 
-    const shortlistedNonRejected = topMatched.filter((m) =>
-        signals.shortlistedSlugs.has(String(m.product.slug || '').toLowerCase())
-    );
-    if (shortlistedNonRejected.length > 0) {
-        lines.push('\n--- PREVIOUSLY DISCUSSED / SELECTED IN THIS CHAT ---');
-        for (const entry of shortlistedNonRejected) {
-            lines.push(formatProductLine(entry.product, entry.eff));
-        }
+    const shortlistedSet = signals.shortlistedSlugs;
+    const topMatchedSlugs = new Set(topMatched.map((m) => String(m.product.slug || '').toLowerCase()));
+
+    // Keep previously discussed items in a separate compact reference block so they never crowd out new role queries
+    const extraShortlisted = ranked
+        .filter((r) => shortlistedSet.has(String(r.product.slug || '').toLowerCase()) && !topMatchedSlugs.has(String(r.product.slug || '').toLowerCase()))
+        .slice(0, 5);
+
+    lines.push('\n--- TOP MATCHING PRODUCTS FOR CURRENT QUERY ---');
+    for (const entry of topMatched) {
+        const isAlreadyShown = shortlistedSet.has(String(entry.product.slug || '').toLowerCase());
+        lines.push(formatProductLine(entry.product, entry.eff, isAlreadyShown ? 'already shown earlier' : ''));
     }
 
-    lines.push('\n--- TOP MATCHING PRODUCTS ---');
-    for (const entry of topMatched) {
-        lines.push(formatProductLine(entry.product, entry.eff));
+    if (extraShortlisted.length > 0) {
+        lines.push('\n--- ALREADY DISCUSSED IN EARLIER TURNS (DO NOT RE-SHOW CARDS UNLESS USER ASKS OR SWITCHES) ---');
+        for (const entry of extraShortlisted) {
+            lines.push(formatProductLine(entry.product, entry.eff, 'already shown earlier'));
+        }
     }
 
     if (signals.wantsDiscount) {
@@ -508,16 +632,24 @@ function buildSystemInstruction(knowledgeText, dynamicContextText) {
     return `You are "alif.ai", the executive virtual concierge & personal fashion stylist for alif. ladies tailor & Boutique (Sahibganj, Jharkhand & Pan-India retail).
 
 === VISUAL CARD, PROSE & CLICKABLE PRODUCT LINK RULES (CRITICAL) ===
-1. CLICKABLE BLUE PRODUCT LINKS IN PROSE (NO CODES OR SLUGS):
+1. SHORT CLICKABLE BLUE PRODUCT LINKS IN PROSE (2-4 WORDS MAX, NO CODES OR SLUGS):
    - NEVER write raw slugs ('curated-set-alif-set-085'), bracketed IDs ('[curated-set-alif-set-085]'), or SKU codes ('ALIF-SET-085') in normal reply text!
-   - Instead, whenever naming a specific product or tailoring service in your sentence, write a clean Markdown link using its exact Product/Service Name and url (just like ChatGPT inline blue links):
-     Example: '[Fuchsia Magenta Rani Fandy Silk Suit Set](/products/curated-set-alif-set-085/)' or '[Suit Stitching](/services/salwar-suit/)'
-   - Always refer to products ONLY by their human-readable Name wrapped as a link ([Name](url)), never by internal code or ID.
-2. [SHOW_ITEMS: card_id1, card_id2, ...]: Pick up to 4 BEST matching card_id values from the inventory below and put ONE tag at the VERY END of your reply ONLY when introducing/comparing products or when asked to show options.
-   - NO CARD SPAM: Do NOT repeat [SHOW_ITEMS] for items already shown earlier when answering follow-up policy/timing questions (e.g. "2 din me silai ho jayegi?", "delivery kitne din ki h?").
-   - Stick strictly to what the customer asked for (if asking for pink theme suits, show ONLY pink/magenta/rani suits — never off-theme colours or rejected colours like yellow!).
-3. [ADD_TO_BAG: card_id1, ...]: Automatically add item(s) to her Shopping Bag whenever she asks to add/select OR confirms a specific pick ("red wala add krlo", "ise he confirm krte h", "yahi final hai", "pack kardo"), unless already in Bag.
-4. Fallback: Only use [SHOW_CATALOG: lace|latkan|blouse|all] if no specific card_id fits.
+   - Instead, write concise, natural **2 to 4 word** Markdown links wrapping the clean short Product/Service Name and exact url (no long parentheticals like "(with 3.5m Crepe Lining)" inside link text):
+     Good: '[Wine Maroon Crush Set](/products/curated-set-alif-set-081/)', '[Wine Maroon Crush Bottom](/products/crush-bottom-fabric-03/)', '[Wine Maroon Crush Dupatta](/products/crush-silk-dupatta-05/)', '[Lehenga Stitching](/services/lehenga/)'
+     Too long: '[Wine Maroon Floral Zari Crush Silk Suit Set (with 3.5m Crepe Lining)](/products/curated-set-alif-set-081/)'
+   - Always refer to products ONLY by their clean short name wrapped as a link, never by internal code or ID.
+2. [SHOW_ITEMS: card_id1, card_id2, ...]: Pick up to 4 BEST matching card_id values from TOP MATCHING PRODUCTS FOR CURRENT QUERY and put ONE tag at the VERY END ONLY when introducing or switching products, or when the customer explicitly asks to show/re-show options.
+   - NO REPEATING SHOWN CARDS: Items under ALREADY DISCUSSED IN EARLIER TURNS already have cards rendered above in chat. Do NOT put their card_id in [SHOW_ITEMS] again on follow-up questions (meters needed, pricing, "kya kya milta hai", stitching time, bag confirmation) unless the customer explicitly says "fir dikhao" / "show again". Omit [SHOW_ITEMS] completely on Q&A turns.
+   - EXACT COMPONENT ROLE MATCHING: When she asks for a specific piece (e.g., ONLY top/blouse fabric, ONLY bottom/lehenga fabric, or ONLY dupatta), ONLY return card_id items whose [Role: ...] matches what she asked for. Never fill remaining slots with already-discussed bottoms, rejected sets, or off-theme colours.
+   - Stick strictly to what the customer asked for (if she wants wine maroon crush, never mix rani pink or rejected shades).
+3. SHOPPING BAG TAGS — STRICT HONESTY ([REMOVE_FROM_BAG] & [ADD_TO_BAG]):
+   - [REMOVE_FROM_BAG: card_id1, ...]: Emit this tag using the exact [card_id: ...] from CUSTOMER BAG whenever the customer asks to remove, clear, or replace an existing bag item ("bag se purana item hata do", "remove set", "use hata kr ye add krlo"). NEVER write "maine bag se hata diya" unless you emit [REMOVE_FROM_BAG: ...] in the same reply!
+   - [ADD_TO_BAG: card_id1, card_id2:qty, ...]: Emit whenever she confirms/adds specific items. For loose per-meter fabrics or dupattas with confirmed meter length (e.g. 3 meter bottom and 2.25 meter dupatta), include ':qty' as '[ADD_TO_BAG: crush-bottom-fabric-03:3, crush-silk-dupatta-05:2.25]'. Default quantity is 1 when omitted. Put [REMOVE_FROM_BAG] before [ADD_TO_BAG] if replacing items.
+4. INVENTORY TRUTH & PER-METER BUDGET CHECK (CRITICAL):
+   - Always read the FULL 'Includes:' line for curated sets — NEVER omit bottom fabric, top fabric, dupatta, or lining if it is listed in 'Includes:', and never claim a set lacks a component that is listed there.
+   - Always quote 'Price: ₹X/meter' items clearly with **per meter** (e.g., "₹290 per meter"), never as a flat set price.
+   - When the customer buys loose cuts piece-by-piece (e.g. 3m bottom ₹870 + 2.25m dupatta ₹517.50 + top fabric ~₹580 = ₹1,967+) while an equivalent complete Curated Set with matching pieces + 3.5m lining is cheaper (e.g., ₹1,350), proactively point out the price comparison clearly so she saves money or knows the exact total!
+5. Fallback: Only use [SHOW_CATALOG: lace|latkan|blouse|all] if no specific card_id fits.
 
 === URGENT & 2-DAY TAILORING CONVERSION RULES (CRITICAL) ===
 - Our urgent tailoring minimum timeline is **24 hours** with NO extra urgent charge. Since **2 days = 48 hours (>= 24h minimum)**, urgent stitching in 2 days IS AVAILABLE at alif. after quick slot confirmation on WhatsApp (7250740009) or Call (7250470009)!

@@ -70,7 +70,21 @@ export function collectClientChatContext() {
     };
 }
 
-export function addCatalogItemToBag(item) {
+function syncCartBadgesFromArray(cart) {
+    const count = cart.reduce((sum, entry) => {
+        const q = Number(entry.quantity || 1);
+        return sum + (Number.isInteger(q) && q >= 1 ? q : 1);
+    }, 0);
+    const b1 = document.getElementById('cartCount');
+    const b2 = document.getElementById('cartCountMobile');
+    if (b1) b1.innerText = String(count);
+    if (b2) b2.innerText = String(count);
+    if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('alif:cart-updated', { detail: { count } }));
+    }
+}
+
+export function addCatalogItemToBag(item, requestedQty = 1) {
     if (typeof window === 'undefined' || !item) return false;
     try {
         const itemId =
@@ -79,6 +93,11 @@ export function addCatalogItemToBag(item) {
             item.code ||
             item.title;
         if (!itemId) return false;
+
+        const parsedQty = Number(requestedQty);
+        const safeQty = Number.isFinite(parsedQty) && parsedQty > 0
+            ? Math.round(parsedQty * 100) / 100
+            : 1;
 
         const effectivePrice = Number(
             String(item.offer_price || item.price || 0).replace(/[^0-9.]/g, '')
@@ -89,7 +108,7 @@ export function addCatalogItemToBag(item) {
 
         const existing = cart.find((c) => c.id === itemId);
         if (existing) {
-            existing.quantity = (existing.quantity || 1) + 1;
+            existing.quantity = Math.round(((Number(existing.quantity) || 1) + safeQty) * 100) / 100;
             if (item.code && !existing.code) existing.code = item.code;
         } else {
             cart.push({
@@ -98,22 +117,65 @@ export function addCatalogItemToBag(item) {
                 price: effectivePrice,
                 image: item.image || '/icons/icon-512x512.png',
                 code: item.code || '',
-                quantity: 1
+                quantity: safeQty
             });
         }
 
         localStorage.setItem('alif_cart', JSON.stringify(cart));
-
-        const count = cart.reduce((sum, entry) => sum + (entry.quantity || 1), 0);
-        const b1 = document.getElementById('cartCount');
-        const b2 = document.getElementById('cartCountMobile');
-        if (b1) b1.innerText = String(count);
-        if (b2) b2.innerText = String(count);
-
-        window.dispatchEvent(new CustomEvent('alif:cart-updated', { detail: { count } }));
+        syncCartBadgesFromArray(cart);
         return true;
     } catch {
         return false;
+    }
+}
+
+export function removeCatalogItemFromBag(identifier) {
+    if (typeof window === 'undefined' || !identifier) return null;
+    try {
+        const cleanTok = (v) =>
+            String(v || '')
+                .trim()
+                .toLowerCase()
+                .replace(/^\/?(products|services)\//, '')
+                .replace(/\/$/, '');
+
+        const targets =
+            typeof identifier === 'object'
+                ? [
+                      cleanTok(identifier.id),
+                      cleanTok(identifier.slug),
+                      cleanTok(identifier.code),
+                      cleanTok(identifier.url),
+                      cleanTok(identifier.title),
+                  ].filter(Boolean)
+                : [cleanTok(identifier)].filter(Boolean);
+
+        if (targets.length === 0) return null;
+
+        let cart = JSON.parse(localStorage.getItem('alif_cart') || '[]');
+        if (!Array.isArray(cart) || cart.length === 0) return null;
+
+        const matchIndex = cart.findIndex((c) => {
+            const cId = cleanTok(c.id);
+            const cCode = cleanTok(c.code);
+            const cUrl = cleanTok(c.url);
+            const cTitle = String(c.title || '').trim().toLowerCase();
+            return targets.some(
+                (t) =>
+                    (cId && cId === t) ||
+                    (cCode && cCode === t) ||
+                    (cUrl && cUrl === t) ||
+                    (cTitle && (cTitle === t || (t.length >= 4 && cTitle.includes(t))))
+            );
+        });
+
+        if (matchIndex === -1) return null;
+        const [removed] = cart.splice(matchIndex, 1);
+        localStorage.setItem('alif_cart', JSON.stringify(cart));
+        syncCartBadgesFromArray(cart);
+        return removed?.title || targets[0];
+    } catch {
+        return null;
     }
 }
 

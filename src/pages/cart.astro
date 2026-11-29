@@ -230,8 +230,10 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 
       cart.forEach((item, index) => {
         const itemPrice = Number(item.price) || 0;
-        const itemQty = Math.max(1, item.quantity || 1);
-        const itemTotal = itemPrice * itemQty;
+        const rawQty = Number(item.quantity) || 1;
+        const itemQty = rawQty > 0 ? Math.round(rawQty * 100) / 100 : 1;
+        const itemQtyDisplay = Number.isInteger(itemQty) ? itemQty : Number(itemQty.toFixed(2));
+        const itemTotal = Math.round(itemPrice * itemQty * 100) / 100;
         total += itemTotal;
 
         const refCode = item.code ? `<span class="item-ref-tag">REF: ${item.code}</span>` : '';
@@ -252,7 +254,7 @@ import BaseLayout from '../layouts/BaseLayout.astro';
               <div class="cart-item-controls">
                 <div class="qty-stepper">
                   <button type="button" class="qty-btn btn-minus" onclick="updateQty(${index}, -1)" aria-label="Decrease quantity">−</button>
-                  <span class="qty-number">${itemQty}</span>
+                  <span class="qty-number">${itemQtyDisplay}</span>
                   <button type="button" class="qty-btn btn-plus" onclick="updateQty(${index}, 1)" aria-label="Increase quantity">+</button>
                 </div>
 
@@ -269,6 +271,8 @@ import BaseLayout from '../layouts/BaseLayout.astro';
           </div>
         `;
       });
+
+      total = Math.round(total * 100) / 100;
 
       if (container) container.innerHTML = html;
       if (totalEl) totalEl.innerText = '₹' + total;
@@ -316,7 +320,10 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 
     function updateBadge() {
       const cart = JSON.parse(localStorage.getItem('alif_cart') || '[]');
-      const count = cart.reduce((sum, item) => sum + (item.quantity || 1), 0);
+      const count = cart.reduce((sum, item) => {
+        const q = Number(item.quantity || 1);
+        return sum + (Number.isInteger(q) && q >= 1 ? q : 1);
+      }, 0);
       const b1 = document.getElementById('cartCount');
       const b2 = document.getElementById('cartCountMobile');
       if (b1) b1.innerText = count;
@@ -336,9 +343,10 @@ import BaseLayout from '../layouts/BaseLayout.astro';
       let total = 0;
       cart.forEach((item, idx) => {
         const itemPrice = Number(item.price) || 0;
-        const itemQty = item.quantity || 1;
-        const itemTotal = itemPrice * itemQty;
-        total += itemTotal;
+        const rawQty = Number(item.quantity) || 1;
+        const itemQty = rawQty > 0 ? Math.round(rawQty * 100) / 100 : 1;
+        const itemTotal = Math.round(itemPrice * itemQty * 100) / 100;
+        total = Math.round((total + itemTotal) * 100) / 100;
         const codeTag = item.code ? ` [Code: ${item.code}]` : '';
         msg += `• *${item.title}*${codeTag}\n   Qty: ${itemQty} × ₹${itemPrice} = ₹${itemTotal}\n\n`;
       });

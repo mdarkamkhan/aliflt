@@ -78,6 +78,39 @@ function buildComboSummary(
   return '';
 }
 
+function inferCatalogRole(
+  slug: string,
+  title: string,
+  category: string,
+  idealFor: string
+): string {
+  const s = slug.toLowerCase();
+  const t = title.toLowerCase();
+  const c = category.toLowerCase();
+  const i = idealFor.toLowerCase();
+
+  if (c.includes('curated') || c.includes('reel outfit') || c.includes('dress set') || s.startsWith('curated-set-')) {
+    return 'curated-set';
+  }
+  if (c === 'dupatta' || t.includes('dupatta')) return 'dupatta';
+  if (c === 'lace' || t.includes('lace')) return 'lace';
+  if (c === 'latkan' || t.includes('latkan')) return 'latkan';
+  if (s.includes('lining') || s.includes('astar') || s.includes('bakram') || t.includes('lining') || t.includes('interfacing') || c === 'tailoring matrial') {
+    return 'lining';
+  }
+  if (s.includes('bottom-fabric') || t.includes('bottom fabric')) return 'bottom-fabric';
+  if (
+    s.includes('top-fabric') ||
+    t.includes('top fabric') ||
+    t.includes('blouse piece') ||
+    s.includes('blouse-piece') ||
+    (!t.includes('bottom') && /\b(blouses|kurtis|tops)\b/.test(i) && (c === 'fabric' || c === 'silk' || c === 'net' || t.includes('brocade') || t.includes('silk')))
+  ) {
+    return 'top-fabric';
+  }
+  return 'fabric';
+}
+
 export async function buildSearchItems() {
   const [products, services, works] = await Promise.all([
     getCollection('products'),
@@ -117,6 +150,7 @@ export async function buildSearchItems() {
       return {
         id: p.id,
         type: 'product',
+        role: inferCatalogRole(p.id, p.data.title, p.data.category || '', p.data.ideal_for || ''),
         title: p.data.title,
         subtitle: variantSubtitle,
         category: p.data.category || 'Lace & Latkan',
@@ -126,6 +160,7 @@ export async function buildSearchItems() {
         offer_price: pricing.offer_price !== null ? `${pricing.offer_price}` : '',
         offer_end_date: pricing.offer_end_date || '',
         discount_percent: pricing.discount_percent,
+        size: p.data.size || '',
         url: `/products/${p.id}/`,
         ideal_for: p.data.ideal_for || '',
         colour: p.data.colour || '',
@@ -188,6 +223,7 @@ export async function buildAiContextPayload() {
 
     return {
       slug: p.id,
+      role: inferCatalogRole(p.id, p.data.title, p.data.category || '', p.data.ideal_for || ''),
       code: p.data.product_code || `ALIF-${p.id.replace(/[^a-zA-Z0-9]/g, '-').toUpperCase()}`,
       title: p.data.title,
       category: p.data.category || 'Lace & Latkan',
