@@ -55,6 +55,7 @@ interface Message {
   catalog?: CatalogItem[];
   addedItems?: string[];
   removedItems?: string[];
+  quickReplies?: string[];
   booking?: WhatsAppBooking;
 }
 
@@ -85,32 +86,40 @@ interface AttachedImage {
 
 const PROMPT_SUGGESTIONS = [
   {
+    id: 'style',
+    label: 'Function / shadi ke liye outfit suggest karo',
+    msg: 'Mujhe ek function ke liye outfit suggest karna hai, kya options hain?',
+    icon: 'sparkles',
+  },
+  {
     id: 'deals',
-    label: 'Active offers & curated sets',
-    msg: 'Abhi kaunse curated sets aur products par discount chal raha hai?',
+    label: 'Best budget curated sets & active offers',
+    msg: 'Abhi kaunse curated sets aur fabrics par best offer chal raha hai?',
     icon: 'tag',
   },
   {
-    id: 'loc',
-    label: 'Shop location & timings',
-    msg: 'Shop location aur timings bataiye',
-    icon: 'pin',
-  },
-  {
     id: 'rates',
-    label: 'Stitching & blouse rates',
-    msg: 'Blouse aur Suit stitching rates kya hain?',
+    label: 'Blouse & suit stitching + 24-48h urgent',
+    msg: 'Blouse aur suit stitching rates kya hain, aur urgent me kab tak milta hai?',
     icon: 'scissors',
   },
   {
     id: 'laces',
-    label: 'Browse laces & latkans',
-    msg: 'Laces aur Latkans collection dikhao',
+    label: 'Matching laces, latkans & accessories',
+    msg: 'Outfit matching ke liye laces aur latkans dikhao',
     icon: 'layers',
   },
 ];
 
 function PromptIcon({ type }: { type: string }) {
+  if (type === 'sparkles') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" />
+        <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z" />
+      </svg>
+    );
+  }
   if (type === 'tag') {
     return (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
@@ -278,7 +287,19 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
   let matchedItems: CatalogItem[] = [];
   const removedEntries: BagActionEntry[] = [];
   const addedEntries: BagActionEntry[] = [];
+  let quickReplies: string[] = [];
   let booking: WhatsAppBooking | undefined = undefined;
+
+  // 0. Parse [QUICK_REPLIES: opt1 | opt2 | opt3]
+  const qrMatch = text.match(/\[QUICK_REPLIES:\s*([^\]]+)\]/i);
+  if (qrMatch) {
+    quickReplies = qrMatch[1]
+      .split('|')
+      .map((s) => s.replace(/^["'\s]+|["'\s]+$/g, '').trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    text = text.replace(/\[QUICK_REPLIES:\s*[^\]]+\]/gi, '').trim();
+  }
 
   // 1. Parse [BOOK_WHATSAPP: {...}]
   const bookMatch = text.match(/\[BOOK_WHATSAPP:\s*(\{[\s\S]*?\})\s*\]/i);
@@ -377,7 +398,7 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
   }
 
   if (!text && (matchedItems.length > 0 || addedEntries.length > 0 || removedEntries.length > 0 || booking)) {
-    text = 'Here are the best matching selections from alif.:';
+    text = 'Ye check karein — aapke liye best matching options nikaale hain:';
   }
 
   return {
@@ -385,6 +406,7 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
     matchedItems: matchedItems.length > 0 ? matchedItems : undefined,
     addedEntries,
     removedEntries,
+    quickReplies: quickReplies.length > 0 ? quickReplies : undefined,
     booking,
   };
 }
@@ -866,7 +888,7 @@ export default function AIChatWidget({
       }
 
       if (response.ok && typeof data.reply === 'string') {
-        const { cleanText, matchedItems, addedEntries, removedEntries, booking } = extractTagsFromReply(
+        const { cleanText, matchedItems, addedEntries, removedEntries, quickReplies, booking } = extractTagsFromReply(
           data.reply || '',
           searchCatalog
         );
@@ -919,6 +941,7 @@ export default function AIChatWidget({
           catalog: matchedItems,
           addedItems: autoAddedNames.length > 0 ? autoAddedNames : undefined,
           removedItems: removedNames.length > 0 ? removedNames : undefined,
+          quickReplies,
           booking,
         };
 
@@ -955,7 +978,7 @@ export default function AIChatWidget({
           {
             id: 'err-' + Date.now(),
             role: 'ai',
-            text: data.error || 'AI server abhi busy hai. Kripya thodi der me try karein ya 7250470009 par call karein.',
+            text: data.error || 'AI abhi thoda busy hai — ek baar fir try karein ya WhatsApp 7250740009 par seedha message kar lein.',
           },
         ]);
       }
@@ -965,7 +988,7 @@ export default function AIChatWidget({
         {
           id: 'err-' + Date.now(),
           role: 'ai',
-          text: 'Network ya server timeout issue aaya hai. Kripya dubara try karein ya WhatsApp 7250740009 par contact karein.',
+          text: 'Network thoda slow lag raha hai — ek baar fir try karein ya WhatsApp 7250740009 par message bhej dein.',
         },
       ]);
     } finally {
@@ -1403,7 +1426,7 @@ export default function AIChatWidget({
               </div>
             ) : (
               <>
-                {messages.map((msg) => (
+                {messages.map((msg, mIdx) => (
                   <React.Fragment key={msg.id}>
                     {msg.role === 'user' ? (
                       <div className="gpt-user-turn">
@@ -1547,6 +1570,42 @@ export default function AIChatWidget({
                               </button>
                             </div>
                           )}
+
+                          {mIdx === messages.length - 1 &&
+                            !isLoading &&
+                            msg.quickReplies &&
+                            msg.quickReplies.length > 0 && (
+                              <div
+                                className="chat-quick-replies"
+                                role="group"
+                                aria-label="Suggested quick replies"
+                              >
+                                {msg.quickReplies.map((opt, qIdx) => (
+                                  <button
+                                    key={qIdx}
+                                    type="button"
+                                    className="chat-quick-reply-row"
+                                    onClick={() => sendMessage(opt)}
+                                  >
+                                    <span>{opt}</span>
+                                    <svg
+                                      width="13"
+                                      height="13"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.8"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      aria-hidden="true"
+                                    >
+                                      <line x1="5" y1="12" x2="19" y2="12" />
+                                      <polyline points="12 5 19 12 12 19" />
+                                    </svg>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                         </div>
                       </div>
                     )}

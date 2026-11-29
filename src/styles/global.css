@@ -2064,6 +2064,53 @@ body.chat-active {
     color: #555555;
 }
 
+/* Editorial Hairline Quick-Reply Action Rows (Latest Turn Only — Zero Pills) */
+.chat-quick-replies {
+    display: flex;
+    flex-direction: column;
+    margin-top: 2px;
+    border-top: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.chat-quick-reply-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    padding: 9px 4px;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 0;
+    color: #1A1A1A;
+    font-family: var(--font-body, 'Ubuntu', sans-serif);
+    font-size: 0.83rem;
+    font-weight: 400;
+    line-height: 1.35;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.14s ease, padding-left 0.14s ease, color 0.14s ease;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.chat-quick-reply-row svg {
+    color: #777777;
+    flex-shrink: 0;
+    transition: transform 0.14s ease, color 0.14s ease;
+}
+
+.chat-quick-reply-row:hover {
+    background: rgba(244, 242, 238, 0.65);
+    padding-left: 8px;
+    color: #000000;
+}
+
+.chat-quick-reply-row:hover svg {
+    color: #111111;
+    transform: translateX(2px);
+}
+
 /* Mid-Conversation Quick Chips Drawer (+ trigger) */
 .gpt-quick-drawer {
     display: flex;
