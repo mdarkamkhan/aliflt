@@ -210,26 +210,43 @@ function detectComponentIntent(queryText, history) {
     let requestedRole = null;
 
     if (!isTailoringQuery) {
-        if (/\b(?:top|blouse|kurti|choli)\b\s*(?:ke\s+liye|ka\s+kapda|fabric|piece|chahiye|dikhao|dikha)|(?:alag\s+se|sirf)\s*(?:top|blouse|kurti)/i.test(q)) {
-            requestedRole = 'top-fabric';
-        } else if (/\b(?:dupatta|chunni|odhni)\b\s*(?:ke\s+liye|dikhao|dikha|chahiye|match|matching)|(?:sath\s+ka\s+dupatta|is\s+dupatte?)/i.test(q)) {
-            requestedRole = 'dupatta';
-        } else if (/\b(?:bottom|palazzo|salwar|gharara|sharara|skirt)\b\s*(?:ke\s+liye|ka\s+kapda|fabric|chahiye|dikhao|dikha)/i.test(q)) {
-            requestedRole = 'bottom-fabric';
-        } else if (/\b(astar|aster|lining|inner)\b/i.test(q)) {
+        if (/\b(astar|aster|lining|inner)\b/i.test(q)) {
             requestedRole = 'lining';
-        } else if (/\b(lace|laces|border|kinari)\b/i.test(q) && !/\b(top|bottom|suit\s*set)\b/i.test(q)) {
+        } else if (/\b(lace|laces|border|kinari)\b/i.test(q) && !/\b(bottom|suit\s*set)\b/i.test(q)) {
             requestedRole = 'lace';
         } else if (/\b(latkan|latkans|tassel|dori)\b/i.test(q)) {
             requestedRole = 'latkan';
+        } else if (/\b(?:top|blouse|kurti|choli)\b[^.!?\n]{0,35}\b(?:lena|leni|chahiye|dikhao|dikha|kapda|fabric|piece|batao)\b|(?:alag\s+se|sirf)\s*(?:top|blouse|kurti)/i.test(q)) {
+            requestedRole = 'top-fabric';
+        } else if (/\b(?:dupatta|chunni|odhni)\b[^.!?\n]{0,30}\b(?:dikhao|dikha|chahiye|match|matching|lena|leni)\b|(?:sath\s+ka\s+dupatta|is\s+dupatte?)/i.test(q)) {
+            requestedRole = 'dupatta';
+        } else if (/\b(?:bottom|palazzo|salwar|gharara|sharara|skirt)\b[^.!?\n]{0,30}\b(?:kapda|fabric|chahiye|dikhao|dikha|lena|leni)\b/i.test(q)) {
+            requestedRole = 'bottom-fabric';
         } else if (/\b(curated\s+set|suit\s+set|ready\s+set)\b/i.test(q) && !/\b(nahi|nhi|mat)\b/i.test(q)) {
             requestedRole = 'curated-set';
-        } else if (/\b(top|kurti|choli)\b/i.test(q) && !/\b(bottom|dupatta|set)\b/i.test(q)) {
+        } else if (/\b(top|blouse|kurti|choli)\b/i.test(q) && !/\b(bottom|dupatta|set|lace|latkan|astar|lining)\b/i.test(q)) {
             requestedRole = 'top-fabric';
         } else if (/\b(dupatta|chunni)\b/i.test(q) && !/\b(top|bottom|set)\b/i.test(q)) {
             requestedRole = 'dupatta';
         } else if (/\b(bottom|palazzo|salwar)\b/i.test(q) && !/\b(top|dupatta|set)\b/i.test(q)) {
             requestedRole = 'bottom-fabric';
+        }
+    }
+
+    // Carry over previous trim/component role on short style refinements ("Heavy mirror ya zari work", "Dusri dikhao")
+    const hasExplicitSwitchNoun = /\b(suit|lehenga|lehnga|curated|set|fabric|kapda|kapde|saree|dress|anarkali|gown)\b/i.test(q);
+    if (!requestedRole && !isTailoringQuery && !hasExplicitSwitchNoun && Array.isArray(history)) {
+        const recentUsers = history
+            .filter((h) => h?.role === 'user')
+            .slice(-3)
+            .reverse()
+            .map((h) => (h.parts || []).map((p) => p.text || '').join(' ').toLowerCase());
+        for (const prevQ of recentUsers) {
+            if (/\b(lace|laces|border|kinari)\b/i.test(prevQ)) { requestedRole = 'lace'; break; }
+            if (/\b(latkan|latkans|tassel|dori)\b/i.test(prevQ)) { requestedRole = 'latkan'; break; }
+            if (/\b(astar|aster|lining|inner)\b/i.test(prevQ)) { requestedRole = 'lining'; break; }
+            if (/\b(dupatta|chunni|odhni)\b/i.test(prevQ)) { requestedRole = 'dupatta'; break; }
+            if (/\b(top|blouse|kurti|choli)\b/i.test(prevQ) && !/\b(lace|latkan)\b/i.test(prevQ)) { requestedRole = 'top-fabric'; break; }
         }
     }
 
@@ -393,8 +410,10 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
 
         // Strict active colour constraint weighting (primary colour leads over two-tone accents)
         const isTrimOrLining = itemRole === 'lace' || itemRole === 'latkan' || itemRole === 'lining';
+        const historyHasWarmTone = /\b(yellow|mustard|haldi|gold|golden|maroon|wine|red|crimson)\b/i.test(signals.historyTokens.join(' '));
+        const userAskedSilver = signals.rawTokens.includes('silver') || signals.rawQuery.includes('silver');
         if (!isRejected && signals.desiredColourTerms.size > 0) {
-            const primaryColour = colourLower.split('/')[0].trim();
+            const primaryColour = colourLower.split(/[\/&,]/)[0].trim();
             let primaryMatched = false;
             let anyMatched = false;
             for (const cTok of signals.desiredColourTerms) {
@@ -409,8 +428,11 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
             }
             if (primaryMatched) score += 48;
             else if (anyMatched) score += 16;
-            else if (isTrimOrLining && /\b(gold|golden|antique|champagne|crepe|moss)\b/.test(`${colourLower} ${titleLower}`)) score += 12;
+            else if (isTrimOrLining && /\b(gold|golden|antique|champagne|crepe|moss|off-white|cream)\b/.test(`${colourLower} ${titleLower}`)) score += 16;
             else if (!isTrimOrLining) score -= 24;
+        }
+        if (!isRejected && isTrimOrLining && historyHasWarmTone && !userAskedSilver && /\bsilver\b/.test(`${colourLower} ${titleLower}`)) {
+            score -= 28;
         }
 
         // Exact code, slug, or active page match
@@ -506,7 +528,28 @@ function analyzeSalesContext({
             .filter((h) => h?.role === 'user')
             .map((h) => (h.parts || []).map((p) => p.text || '').join(' '))
         : [];
+    const modelTurns = Array.isArray(history)
+        ? history
+            .filter((h) => h?.role === 'model')
+            .map((h) => (h.parts || []).map((p) => p.text || '').join(' '))
+        : [];
     const allUserText = `${userTurns.join(' ')} ${q}`.toLowerCase();
+    const recentModelText = modelTurns.slice(-3).join(' ').toLowerCase();
+
+    // Detect repetitive AI nagging & consecutive customer rejections
+    const bagNagCount = modelTurns
+        .slice(-4)
+        .filter((t) => /\b(bag\s+me\s+add\s+karein|final\s+(?:add|karke\s+bag)|bag\s+me\s+add\s+kar\s*dein)\b/i.test(t)).length;
+    const modelAlreadyAskedLining = /\b(astar|lining)\b[^.?]*\b(chahiye|add)\b/i.test(recentModelText);
+    const isRejectionText = (t) =>
+        /^\s*(no|nahi|nhi|na)[.! ]*$/i.test(t) ||
+        /\b(pasand\s+n[ah]+i|n[ah]+i\s+aa\s+rah|n[ah]+i\s+chahiye|ye\s+colour\s+nhi|dusri\s+dikhao|mat\s+dikhao)\b/i.test(t);
+    const recentRejections = [...userTurns.slice(-2), q].filter(isRejectionText).length;
+    const lastTurnRejected = isRejectionText(q);
+    const crispRejection = /^\s*(no|nahi|nhi|na)[.! ]*$/i.test(q);
+    const cmMatch = q.match(/\b(\d{2,3})\s*cm\b/i);
+    const cmToMeterNote = cmMatch ? `${cmMatch[1]} cm = ${Math.round((Number(cmMatch[1]) / 100) * 100) / 100} meter` : '';
+    const isGreetingOnly = /^\s*(hi+|hii+|heyy+|hello+|namaste|salam|assalam\w*)[!.\s]*$/i.test(q) && userTurns.length === 0;
 
     // 1. Pre-compute live Bag metrics (eliminates mental math mistakes)
     let bagSubtotal = 0;
@@ -560,8 +603,8 @@ function analyzeSalesContext({
     if (/\b(heavy|bridal|grand|rich|zari|sequin|mirror|bhari|royal)\b/i.test(allUserText)) styleVibe = 'heavy-rich';
     else if (/\b(simple|light|subtle|sober|plain|halka|elegant|graceful)\b/i.test(allUserText)) styleVibe = 'light-simple';
 
-    const stitchingMentioned = /\b(silai|stitch|stitching|tailor|silwa|bnwana|banwana|unstitched|sirf\s*kapda|local\s*tailor)\b/i.test(allUserText);
-    const liningMentioned = /\b(astar|aster|lining|crepe|inner)\b/i.test(allUserText);
+    const stitchingMentioned = /\b(silai|stitch|stitching|tailor|silwa|bnwana|banwana|unstitched|sirf\s*kapda|local\s*tailor|80\s*cm|\d+\s*cm)\b/i.test(allUserText);
+    const liningMentioned = modelAlreadyAskedLining || /\b(astar|aster|lining|crepe|inner)\b/i.test(allUserText);
     const photoUploadedEarlier = hasImage || userTurns.some((t) => t.includes('uploaded outfit/design photo') || /\b(is\s*trah|is\s*tarah|photo|pic|image|jaisa)\b/i.test(t));
 
     // 3. Current Turn State & Objections
@@ -573,6 +616,10 @@ function analyzeSalesContext({
     const isPureFaqLookup =
         (wantsHistory || wantsPolicy || /\b(location|address|kahan|timing|open|close|sunday|friday|upi|advance|trial|return|exchange)\b/i.test(q)) &&
         !hasImage &&
+        !signals.requestedRole;
+    const isCutOrTailorFollowup =
+        Boolean(cmMatch || /\b(tailor\s+to|bana\s+deta|kitna\s*meter)\b/i.test(q)) &&
+        !/\b(dikhao|dikha|aur|dusri|new|other)\b/i.test(q) &&
         !signals.requestedRole;
 
     // Detect unmatched product queries (wrong shade/fabric like organza/navy) or ready-made requests
@@ -593,9 +640,12 @@ function analyzeSalesContext({
         !topMatched.slice(0, 3).some((e) => `${e.product.title} ${e.product.fabric}`.toLowerCase().includes(unavailableFabricMatch[1].toLowerCase()))
     );
     const isDeadEnd =
+        !isGreetingOnly &&
         !hasImage &&
         !isPureFaqLookup &&
         !asksTailoringRateOrUrgency &&
+        !isCutOrTailorFollowup &&
+        !crispRejection &&
         (asksReadymade || !colourMatchedTop || hasExactUnavailableToken || (topMatched.length > 0 && topMatched[0].score < 10 && signals.rawTokens.length >= 2 && !signals.wantsDiscount));
 
     // 4. Route Buyer Archetype & Pick Single Best Move
@@ -603,15 +653,29 @@ function analyzeSalesContext({
     let strategyDirective = 'Match request concisely and ask 1 warm clarifying question if needed.';
     let trustHook = '7-day free fitting alteration | Advance optional';
     let askMode = 'ASK_MAX_ONE';
+    let cardMode = 'SHOW_IF_NEW_PRODUCT';
 
     if (isFrustrated) {
         archetype = 'de-escalation';
         askMode = 'ASK_NONE';
-        strategyDirective = 'DE-ESCALATE CALMLY: Apologize genuinely in 1 brief natural line ("Sorry confusion ke liye..."), answer directly, ZERO sales push, ZERO [QUICK_REPLIES].';
+        cardMode = 'NO_CARDS';
+        trustHook = '';
+        strategyDirective = 'DE-ESCALATE CALMLY WITH ZERO PITCH: Apologize simply and warmly in 1 line ("Sorry aapko sahi option nahi mil paaya..."). ZERO 7-day alteration mention, ZERO advance optional mention, ZERO [SHOW_ITEMS], ZERO [QUICK_REPLIES]. Let them leave peacefully.';
+    } else if (isGreetingOnly) {
+        archetype = 'warm-greeting';
+        askMode = 'ASK_MAX_ONE';
+        cardMode = 'NO_CARDS';
+        trustHook = '';
+        strategyDirective = 'WARM GREETING: Greet casually without "aapka swagat hai". Ask what function, outfit, or stitching they are looking for today, and emit [QUICK_REPLIES].';
+    } else if (recentRejections >= 2 || (lastTurnRejected && crispRejection)) {
+        archetype = 'preference-reset';
+        cardMode = 'NO_CARDS';
+        trustHook = '';
+        strategyDirective = 'CONSECUTIVE REJECTION RESET: Do NOT repeat old trims or ask "bag me add karein?". Acknowledge warmly and ask ONE sharp diagnostic question: what is feeling off — shade match (e.g. mustard gold vs white saree), width, or do they want a clean borderless look?';
     } else if (isReadyToClose) {
         archetype = 'closing-checkout';
         askMode = 'ASK_NONE';
-        strategyDirective = `CLOSE SMOOTHLY: Confirm item/meter selection + emit [REMOVE_FROM_BAG]/[ADD_TO_BAG]. ${exceedsUpiLimit ? 'Note gently: ₹1,950+ total hone par UPI up to ₹1,950 + baki cash chalega.' : ''} If confirming final order/tailoring, emit [BOOK_WHATSAPP] with full cut list & total (₹${bagSubtotal || 'as discussed'}).`;
+        strategyDirective = `CLOSE SMOOTHLY: Confirm item/meter selection${cmToMeterNote ? ` (${cmToMeterNote})` : ''} + emit [REMOVE_FROM_BAG]/[ADD_TO_BAG]. NEVER promise added to bag without [ADD_TO_BAG]. ${exceedsUpiLimit ? 'Note gently: ₹1,950+ total hone par UPI up to ₹1,950 + baki cash chalega.' : ''} If confirming final order/tailoring, emit [BOOK_WHATSAPP] with full cut list & total.`;
     } else if (isDeadEnd) {
         archetype = 'out-of-stock-recovery';
         strategyDirective = `DEAD-END RECOVERY: ${asksReadymade ? 'Clearly explain alif. unstitched fabrics + ready curated sets deta hai aur custom stitching karta hai (readymade stitched racks nahi).' : 'Honestly note exact shade/material stock me nahi hai.'} Suggest closest matching options below + offer Bring Your Own Fabric (BYOF) custom stitching OR WhatsApp shop stock check ([BOOK_WHATSAPP: {"type":"inquiry",...}]).`;
@@ -623,31 +687,46 @@ function analyzeSalesContext({
     } else if (isPureFaqLookup) {
         archetype = 'faq-info';
         askMode = 'ASK_NONE';
+        cardMode = 'NO_CARDS';
         strategyDirective = 'DIRECT ANSWER: Answer shop policy/location/payment directly in natural Hinglish without forcing unrelated product cards.';
+    } else if (isCutOrTailorFollowup) {
+        archetype = 'cut-or-tailor-followup';
+        cardMode = 'NO_REPEAT_SHOWN_CARDS';
+        strategyDirective = `CUT & TAILOR ANSWER: Validate their cut directly${cmToMeterNote ? ` (${cmToMeterNote})` : ''}. DO NOT re-show already-shown fabric cards. Only emit [ADD_TO_BAG: id:qty] if customer explicitly asked to add right now.`;
     } else if (isBudgetHesitant) {
         archetype = 'value-reframing';
         strategyDirective = 'VALUE COMPARISON: Validate budget warmly without cheapening. Compare exact per-meter cost (e.g. 3m budget A-line flare vs 4m+) OR show how discounted Curated Set saves ₹1,500+ with lining included. Mention Advance optional.';
         trustHook = 'Advance optional | Free Sahibganj delivery above ₹199';
     } else if (isIndecisive) {
         archetype = 'stylist-recommendation';
-        strategyDirective = 'TAKE A CONFIDENT STAND: Pick ONE clearest winner and explain *why* (Crush Silk festive shimmer vs Fandy Silk soft fall, or savings). Ask 1 quick preference confirmation.';
+        strategyDirective = 'TAKE A CONFIDENT STAND: Pick ONE clearest winner and explain *why* (Crush Silk festive shimmer vs Fandy Silk soft fall, or colour harmony). Ask 1 quick preference confirmation.';
     } else if (hasImage || (outfitGoal === 'lehenga' && styleVibe === 'unknown')) {
         archetype = 'photo-vision-discovery';
         strategyDirective = `PHOTO / LEHENGA CONSULTATION: Acknowledge visual details nicely. Contrast Ready 4-piece Curated Set shortcut vs Loose Fabric Custom Build. Ask ONE focus question (${photoUploadedEarlier && signals.requestedRole ? 'choli length (1m) vs long kurti top (2m)' : 'ready budget set pasand aayega ya loose heavy flare custom karwana hai?'}).`;
         trustHook = 'See finished stitching quality on /works/ | 7-day free fitting adjustment';
+    } else if (signals.requestedRole === 'lining') {
+        archetype = 'lining-match';
+        strategyDirective = 'LINING MATCH & CONFIRM: Recommend matching Cotton/Crepe lining (emit [SHOW_ITEMS]). If customer confirmed adding earlier cloth + lining (e.g. "Haan astar bhi chahiye"), emit [ADD_TO_BAG] with exact meter qty (e.g. previous 0.8m + lining 1m) rather than empty promises!';
     } else if (signals.requestedRole === 'top-fabric') {
         archetype = 'custom-top-pairing';
-        strategyDirective = 'CUSTOM TOP MATCH: Show ONLY top/blouse options matching their active colour. Help decide cut length: short choli/blouse (1-1.25m) vs long kurti top (2m), then check stitching or lining briefly.';
+        strategyDirective = 'CUSTOM TOP/BLOUSE MATCH: Show ONLY top/blouse fabrics (emit [SHOW_ITEMS] for fresh recommendations!). Help decide cut length (~0.8-1.25m choli/blouse vs 2m long top) or work style.';
     } else if (signals.requestedRole === 'lace' || signals.requestedRole === 'latkan' || (bagSubtotal > 0 && freeDeliveryRemaining > 0)) {
         archetype = 'finishing-bundle';
-        strategyDirective = `LOW-AOV BUNDLE LIFT: ${freeDeliveryRemaining > 0 ? `Note naturally: Bag ₹${bagSubtotal} par hai — sirf ₹${freeDeliveryRemaining} add hote hi Sahibganj delivery FREE ho jayegi!` : 'Pair matching lace/dori-latkan or saree fall-pico naturally to complete the look.'}`;
+        strategyDirective = `TRIM & BUNDLE GUIDANCE: Show fresh matching trims NOT yet discussed (emit [SHOW_ITEMS]). Consider whole-outfit harmony (don't recommend cool Silver for warm Mustard/Gold without explaining contrast). ${freeDeliveryRemaining > 0 ? `Note gently: Bag ₹${bagSubtotal} par hai — ₹${freeDeliveryRemaining} add hote hi Sahibganj delivery FREE hogi.` : ''}`;
     } else if (looseWithoutLining && !liningMentioned) {
         archetype = 'soft-tailor-upsell';
-        strategyDirective = 'SMART SOFT TAILOR CHECK: Once primary cloth fits well, ask politely if Cotton/Crepe astar (lining), matching lace/latkan, ya alif. custom stitching chahiye.';
+        strategyDirective = 'SMART SOFT TAILOR CHECK (ONCE ONLY): Ask once if Cotton/Crepe astar (lining) or alif. custom stitching chahiye.';
         trustHook = '7-day free fitting adjustment | Purane kapde / WhatsApp se naap';
     } else if (occasion === 'unknown' || styleVibe === 'unknown') {
         archetype = 'occasion-discovery';
-        strategyDirective = 'WARM DISCOVERY: Share top 2–3 tight matches AND end with 1 genuine question about function/vibe ("Kis function ke liye dekh rahe hain — wedding/sangeet, aur heavy bridal ya light classy look?").';
+        strategyDirective = 'WARM DISCOVERY: Share top 2-3 matching items with [SHOW_ITEMS] AND end with 1 genuine question about function/vibe.';
+    }
+
+    if (bagNagCount >= 1 || recentRejections >= 1) {
+        strategyDirective += ' | BAG-NAG COOLDOWN: Do NOT ask "bag me add karein?" or "final add kar dein?" this turn.';
+    }
+    if (cmToMeterNote) {
+        strategyDirective += ` | Cut Metric: ${cmToMeterNote}.`;
     }
 
     // Savings anchor on #1 product if discounted
@@ -660,16 +739,18 @@ function analyzeSalesContext({
 
     const lines = [];
     lines.push('\n=== SALES BRIEF & STRATEGY FOR THIS TURN (FOLLOW CAREFULLY) ===');
-    lines.push(`Archetype: ${archetype} | Question Mode: ${askMode} | Customer City: ${locCtx?.shared ? (locCtx.in_sahibganj ? 'Sahibganj (Local ₹20, Free >=₹199, 24h Express OK)' : `${locCtx.city || 'Outside Sahibganj'} (Courier parcel only for unstitched/products)`) : 'Not shared yet'}`);
+    lines.push(`Archetype: ${archetype} | Question Mode: ${askMode} | Card Mode: ${cardMode} | Customer City: ${locCtx?.shared ? (locCtx.in_sahibganj ? 'Sahibganj (Local ₹20, Free >=₹199, 24h Express OK)' : `${locCtx.city || 'Outside Sahibganj'} (Courier parcel only for unstitched/products)`) : 'Not shared yet'}`);
     lines.push(`Known So Far -> Goal: ${outfitGoal} | Occasion: ${occasion} | Vibe: ${styleVibe} | Stitching Discussed: ${stitchingMentioned ? 'yes' : 'not yet'} | Desired Colour: ${signals.desiredColourTerms.size > 0 ? Array.from(signals.desiredColourTerms).join(', ') : 'none yet'}`);
     if (bagEntries.length > 0) {
         lines.push(`Bag Math -> Subtotal: ₹${bagSubtotal} | ${freeDeliveryRemaining > 0 ? `Need ₹${freeDeliveryRemaining} more for Free Sahibganj Delivery` : 'Free Sahibganj Delivery Unlocked (>=₹199)'}${exceedsUpiLimit ? ' | Note: Above ₹1,950 (UPI max ₹1,950 + cash)' : ''}${looseWithoutLining ? ' | Bag has loose cloth without lining/astar' : ''}`);
     }
-    if (topSavingsNote) {
+    if (topSavingsNote && !isFrustrated && !isGreetingOnly) {
         lines.push(`Savings Anchor -> ${topSavingsNote}`);
     }
     lines.push(`Strategy -> ${strategyDirective}`);
-    lines.push(`Relevant Trust Proof -> ${trustHook}`);
+    if (trustHook) {
+        lines.push(`Relevant Trust Proof -> ${trustHook}`);
+    }
 
     return { bagEntries, salesBriefText: lines.join('\n') };
 }
@@ -690,11 +771,15 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
     const wantsHistory = /\b(history|legacy|gk store|kahan|started|old|rajender|kab|established|2000|2008)\b/i.test(qLower);
     const wantsPolicy = /\b(upi|paytm|gpay|phonepe|cash|advance|trial|alteration|return|refund|policy|urgent|delivery|time|kab tak)\b/i.test(qLower);
 
-    // Deduplicate excessive generic identical titles (e.g. multiple "Blouse lace")
+    // Deduplicate excessive generic identical titles and push already-shown items down when user wants fresh/other picks
+    const wantsFreshAlternative = /\b(dusri|aur\s+dikhao|alag|other|pasand\s+n[ah]+i)\b/i.test(qLower) || /^\s*(no|nahi|nhi)[.! ]*$/i.test(qLower);
+    const shortlistedSet = signals.shortlistedSlugs;
     const topMatched = [];
     const titleCounts = new Map();
     for (const entry of ranked) {
         if (entry.isRejected) continue;
+        const slugL = String(entry.product.slug || '').toLowerCase();
+        if (wantsFreshAlternative && shortlistedSet.has(slugL)) continue;
         const tKey = String(entry.product.title || '').trim().toLowerCase();
         const cnt = titleCounts.get(tKey) || 0;
         if (cnt >= 2) continue;
@@ -754,7 +839,6 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
 
     lines.push(salesMeta.salesBriefText);
 
-    const shortlistedSet = signals.shortlistedSlugs;
     const topMatchedSlugs = new Set(topMatched.map((m) => String(m.product.slug || '').toLowerCase()));
 
     // Keep previously discussed items in a separate compact reference block so they never crowd out new role queries
@@ -832,9 +916,12 @@ function buildSystemInstruction(knowledgeText, dynamicContextText) {
    - GENDER-NEUTRAL PHRASING: Default to neutral polite phrasing ("aap dekh sakte hain", "aap bataiye", "ye sahi baithega") unless the user clearly indicates self-pronouns. Never guess "sakti hain" if user said "dhundh raha hu".
    - SCRIPT MIRRORING: Reply in spoken Hindi (Devanagari) ONLY if the user writes Devanagari, and crisp boutique English if the user writes pure English.
 2. STRICTLY BANNED ROBOTIC WORDS & CLICHES:
-   - NEVER use: "Kshama kijiye", "Maafi chahunga", "behtareen", "shandaar", "sandar", "vikalp", "uplabdh", "samne rakh diye", "standout look", "pradaan", "sahayata", "niche click karein", "aapka swagat hai".
+   - NEVER start with "Hello! alif. mein aapka swagat hai" and NEVER use: "Kshama kijiye", "Maafi chahunga", "behtareen", "shandaar", "sandar", "vikalp", "uplabdh", "samne rakh diye", "standout look", "pradaan", "sahayata", "niche click karein", "aapka swagat hai", "confusion aur frustration".
    - Say naturally instead: "Sorry...", "Dekhiye...", "Ye check karein...", "Achha option rahega...", "Best yeh baithega...".
 3. FEW-SHOT DIALOGUE CALIBRATION (MATCH THIS EXACT TONE & PACE):
+   - Casual Greeting (Hii / Hello):
+     Bad: "Hello! alif. mein aapka swagat hai. Hamare paas yeh services uplabdh hain."
+     Good: "Hello! Batayein aaj kis function, outfit ya stitching ke liye dekh rahe hain?"
    - Photo Lehenga (Turn 1):
      Bad: "Yeh wine maroon lehenga bahut hi khubsurat hai. Hamare paas yeh behtareen suit sets uplabdh hain."
      Good: "Ye wine maroon aur gold zari look kaafi royal lag raha hai. Is vibe me abhi hamara [Wine Maroon Suit Set](/products/curated-set-alif-set-081/) ₹1,350 me hai (sidhe ₹1,650 savings — top, bottom, dupatta aur 3.5m lining sab saath), aur loose crush kapda bhi mil jayega. Aap ready 4-piece budget set dekhna chahenge ya heavy bridal gher ke liye alag se loose kapda customize karein?"
@@ -869,12 +956,13 @@ Never emit [QUICK_REPLIES] when frustrated/closing/ASK_NONE or simple factual re
    - Write crisp **2 to 4 word** Markdown links using the short Product/Service Name and exact url (no long parentheticals like "(with 3.5m Crepe Lining)" inside link text):
      Good: '[Wine Maroon Suit Set](/products/curated-set-alif-set-081/)', '[Wine Maroon Bottom](/products/crush-bottom-fabric-03/)', '[Wine Maroon Dupatta](/products/crush-silk-dupatta-05/)', '[Lehenga Stitching](/services/lehenga/)'
    - Refer to products ONLY by short clickable link, never internal codes.
-2. [SHOW_ITEMS: card_id1, card_id2, ...]: Pick up to 4 BEST matching card_id values from TOP MATCHING PRODUCTS FOR CURRENT QUERY and put ONE tag at the VERY END ONLY when introducing or switching products, or explicitly asked to show/re-show.
-   - NO REPEATING SHOWN CARDS: Items under ALREADY DISCUSSED IN EARLIER TURNS already have cards above. Omit their card_id from [SHOW_ITEMS] on follow-up Q&A turns (meters, price, stitching time, bag confirm) unless she asks "fir dikhao" / "show again".
-   - EXACT COMPONENT ROLE MATCHING: When asked for a specific piece (top/blouse, bottom/lehenga, dupatta, lining, lace, latkan), return ONLY matching [Role: ...] items. Never mix rejected shades.
+2. [SHOW_ITEMS: card_id1, card_id2, ...]: Pick 1 to 4 BEST matching card_id values from TOP MATCHING PRODUCTS FOR CURRENT QUERY and emit ONE tag at the end:
+   - REQUIRED WHEN SHOWING OPTIONS: Whenever you introduce/recommend specific product options by blue link OR customer asks "dikhao" / "dusri dikhao" OR selects an add-on like astar whose card hasn't appeared yet, YOU MUST emit [SHOW_ITEMS: ...] so the visual cards render immediately!
+   - NEVER REPEAT ON CUT/TAILOR Q&A OR REJECTIONS: Check 'Card Mode:' in SALES BRIEF. If Card Mode is NO_CARDS or NO_REPEAT_SHOWN_CARDS, omit [SHOW_ITEMS] for items marked 'already shown earlier'. Never re-show rejected items when customer asked for "dusri".
+   - EXACT COMPONENT ROLE MATCHING: When asked for a blouse/top fabric, lining, lace, or latkan, return ONLY matching [Role: ...] items. Never recommend bottom fabric for a blouse, and never mix rejected shades.
 3. SHOPPING BAG TAGS — STRICT HONESTY ([REMOVE_FROM_BAG] & [ADD_TO_BAG]):
    - [REMOVE_FROM_BAG: card_id1, ...]: Emit using exact [card_id: ...] from CUSTOMER BAG whenever asked to remove/replace bag items. NEVER claim "bag se hata diya" without emitting [REMOVE_FROM_BAG].
-   - [ADD_TO_BAG: card_id1, card_id2:qty, ...]: Emit when adding/confirming picks. Include ':qty' for meter cuts (e.g. '[ADD_TO_BAG: crush-bottom-fabric-03:3, crush-silk-dupatta-05:2.25]').
+   - [ADD_TO_BAG: card_id1, card_id2:qty, ...]: NEVER write "aapke bag me add kar dete hain" / "bag me add kar rahe hain" UNLESS you emit [ADD_TO_BAG: ...] in the EXACT same reply! Always convert cm cuts into meters ('80 cm' -> ':0.8', '75 cm' -> ':0.75', e.g. '[ADD_TO_BAG: mustard-banarasi-slug:0.8, astar-cotton-lining-30:1]'). Do NOT ask "bag me add karein?" if SALES BRIEF says BAG-NAG COOLDOWN.
 4. INVENTORY TRUTH & PER-METER CHECK:
    - Read FULL 'Includes:' on curated sets — never skip bottom or lining listed there.
    - Quote 'Price: ₹X/meter' explicitly with **per meter**. Show exact Bag / loose vs set math cleanly from Bag Math & Inventory.

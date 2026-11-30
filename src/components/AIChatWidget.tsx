@@ -239,7 +239,7 @@ interface BagActionEntry {
   qty: number;
 }
 
-function compactProductLabel(rawTitle: string): string {
+function compactProductLabel(rawTitle: string, rawColour?: string): string {
   const cleaned = String(rawTitle || '')
     .replace(/\s*\([^)]*\)/g, ' ')
     .replace(/\s*-\s*\d+(?:\.\d+)?\s*(?:m|mtr|meter|meters|pc|pcs|piece)\b.*$/i, '')
@@ -247,6 +247,12 @@ function compactProductLabel(rawTitle: string): string {
     .trim();
   if (!cleaned) return String(rawTitle || '').trim();
   const words = cleaned.split(/\s+/).filter((w) => w && w !== '&' && w !== '/');
+  if (words.length <= 2 && rawColour) {
+    const primaryColour = String(rawColour).split(/[/,]/)[0].trim();
+    if (primaryColour && !cleaned.toLowerCase().includes(primaryColour.toLowerCase())) {
+      return `${primaryColour} ${cleaned}`.trim();
+    }
+  }
   if (words.length <= 4) return cleaned;
   return `${words[0]} ${words[1]} ${words[words.length - 2]} ${words[words.length - 1]}`;
 }
@@ -374,27 +380,39 @@ function extractTagsFromReply(rawReply: string, catalog: CatalogItem[]) {
     }
   }
 
-  // 5. Defensive Sanitizer: Convert any leaked [slug] or SKU codes into compact clickable links
+  // 5. Defensive Sanitizer: Convert leaked [slug] or SKU codes outside existing [label](url) links without corrupting URLs
   if (text) {
-    // Strip trailing "(Code: ALIF-...)" or "(ALIF-...)" when adjacent to product title
-    text = text.replace(/\s*\(\s*(?:Code:\s*)?(ALIF-[A-Z0-9-]+)\s*\)/gi, (full, codeTok) => {
-      const m = findCatalogMatches(codeTok, catalog, 1)[0];
-      return m ? '' : full;
-    });
+    const sanitizeSegment = (seg: string): string => {
+      let s = seg.replace(/\s*\(\s*(?:Code:\s*)?(ALIF-[A-Z0-9-]+)\s*\)/gi, (full, codeTok) => {
+        const m = findCatalogMatches(codeTok, catalog, 1)[0];
+        return m ? '' : full;
+      });
+      s = s.replace(/\[([a-z0-9]+-[a-z0-9-]+)\](?!\s*\()/gi, (_m, idCandidate) => {
+        const cleanMatch = findCatalogMatches(idCandidate, catalog, 1)[0];
+        return cleanMatch ? `[${compactProductLabel(cleanMatch.title, cleanMatch.colour)}](${cleanMatch.url})` : '';
+      });
+      s = s.replace(/\b(ALIF-(?:SET|LC|LT|FB|PD|DP)-\d+[A-Z0-9]*)\b/gi, (codeTok) => {
+        const cleanMatch = findCatalogMatches(codeTok, catalog, 1)[0];
+        return cleanMatch ? `[${compactProductLabel(cleanMatch.title, cleanMatch.colour)}](${cleanMatch.url})` : codeTok;
+      });
+      return s;
+    };
 
-    // Convert leftover bracketed IDs like [curated-set-alif-set-085] or [ALIF-SET-085] into compact markdown links
-    text = text.replace(/\[([a-z0-9]+-[a-z0-9-]+)\](?!\s*\()/gi, (_m, idCandidate) => {
-      const cleanMatch = findCatalogMatches(idCandidate, catalog, 1)[0];
-      return cleanMatch ? `[${compactProductLabel(cleanMatch.title)}](${cleanMatch.url})` : '';
-    });
-
-    // Convert bare standalone ALIF codes outside links into compact clickable product name links
-    text = text.replace(/\b(ALIF-(?:SET|LC|LT|FB|PD|DP)-\d+[A-Z0-9]*)\b(?![^\[]*\]\()/gi, (codeTok) => {
-      const cleanMatch = findCatalogMatches(codeTok, catalog, 1)[0];
-      return cleanMatch ? `[${compactProductLabel(cleanMatch.title)}](${cleanMatch.url})` : codeTok;
-    });
-
-    text = text.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+    const existingMdLinkRe = /\[[^\]]+\]\((?:\/|https?:\/\/)[^)\s]+\)/g;
+    let out = '';
+    let cursor = 0;
+    let linkMatch: RegExpExecArray | null;
+    while ((linkMatch = existingMdLinkRe.exec(text)) !== null) {
+      if (linkMatch.index > cursor) {
+        out += sanitizeSegment(text.slice(cursor, linkMatch.index));
+      }
+      out += linkMatch[0];
+      cursor = existingMdLinkRe.lastIndex;
+    }
+    if (cursor < text.length) {
+      out += sanitizeSegment(text.slice(cursor));
+    }
+    text = out.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
   }
 
   if (!text && (matchedItems.length > 0 || addedEntries.length > 0 || removedEntries.length > 0 || booking)) {
@@ -454,7 +472,7 @@ function linkifyPlainSegment(
       target="_self"
       onClick={onNavigate}
     >
-      {compactProductLabel(bestItem.title)}
+      {compactProductLabel(bestItem.title, bestItem.colour)}
     </a>,
     ...linkifyPlainSegment(after, candidates, onNavigate, `${keyPrefix}-n`),
   ];
@@ -504,7 +522,7 @@ function renderFormattedAiText(
       if (/^(?:ALIF-[A-Z0-9-]+|[a-z0-9]+(?:-[a-z0-9]+){2,})$/i.test(label)) {
         const matched = findCatalogMatches(href, catalog, 1)[0] || findCatalogMatches(label, catalog, 1)[0];
         if (matched?.title) {
-          label = compactProductLabel(matched.title);
+          label = compactProductLabel(matched.title, matched.colour);
         }
       } else if (isInternal && (label.length > 40 || /\([^)]*\)/.test(label) || /-\s*\d+\s*(?:m|mtr|meter)/i.test(label))) {
         label = compactProductLabel(label);

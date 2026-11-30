@@ -1,6 +1,6 @@
 /* Service Worker for ALiF PWA */
 
-const CACHE_NAME = 'alif-v6';
+const CACHE_NAME = 'alif-v7';
 
 // Core static assets
 const urlsToCache = [
@@ -52,13 +52,13 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Navigation / HTML requests: Fast Network-first with 600ms timeout fallback to cache
+  // Navigation / HTML requests: Network-first with 2500ms timeout so deploys propagate cleanly
   if (event.request.mode === 'navigate' || event.request.headers.get('accept')?.includes('text/html')) {
     event.respondWith(
       (async () => {
         try {
           const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 600);
+          const timeoutId = setTimeout(() => controller.abort(), 2500);
           const networkResponse = await fetch(event.request, { signal: controller.signal });
           clearTimeout(timeoutId);
 
@@ -68,7 +68,7 @@ self.addEventListener('fetch', event => {
             return networkResponse;
           }
         } catch (_err) {
-          // Network took >600ms or offline: immediately fall through to cache
+          // Network offline or >2.5s: fall through to cached HTML
         }
 
         const cachedResponse = await caches.match(event.request);
@@ -115,7 +115,31 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Other GET assets (e.g., search.json, font CSS): Stale-While-Revalidate
+  // Dynamic catalog JSON: Network-first with fast cache fallback so role/size/prices stay fresh
+  if (reqUrl.pathname === '/search.json' || reqUrl.pathname === '/ai-context.json') {
+    event.respondWith(
+      (async () => {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 1800);
+          const networkResponse = await fetch(event.request, { signal: controller.signal });
+          clearTimeout(timeoutId);
+          if (networkResponse && networkResponse.status === 200) {
+            const cache = await caches.open(CACHE_NAME);
+            cache.put(event.request, networkResponse.clone());
+            return networkResponse;
+          }
+        } catch (_err) {
+          // Offline fallback below
+        }
+        const cached = await caches.match(event.request);
+        return cached || fetch(event.request);
+      })()
+    );
+    return;
+  }
+
+  // Other GET assets (e.g., font CSS): Stale-While-Revalidate
   event.respondWith(
     caches.match(event.request).then(cachedResponse => {
       if (cachedResponse) {
