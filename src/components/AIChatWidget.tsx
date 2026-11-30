@@ -478,6 +478,193 @@ function linkifyPlainSegment(
   ];
 }
 
+function renderInlineNodes(
+  text: string,
+  catalog: CatalogItem[],
+  autoCandidates: CatalogItem[],
+  onNavigate: () => void,
+  keyPrefix: string
+): React.ReactNode[] {
+  if (!text) return [];
+  const tokenRegex = /\[([^\]]+)\]\(((?:\/|https?:\/\/)[^)\s]+)\)|\*\*([^*]+?)\*\*|\*([^*\n]+?)\*/g;
+  const nodes: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let segCount = 0;
+
+  while ((match = tokenRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      const plain = text.slice(lastIndex, match.index);
+      nodes.push(...linkifyPlainSegment(plain, autoCandidates, onNavigate, `${keyPrefix}-p-${segCount++}`));
+    }
+
+    if (match[1] && match[2]) {
+      let label = match[1].trim();
+      const href = match[2].trim();
+      const isInternal = href.startsWith('/');
+
+      // Replace SKU codes, slugs, or verbose catalog titles inside [label](url) with compact names
+      if (/^(?:ALIF-[A-Z0-9-]+|[a-z0-9]+(?:-[a-z0-9]+){2,})$/i.test(label)) {
+        const matched = findCatalogMatches(href, catalog, 1)[0] || findCatalogMatches(label, catalog, 1)[0];
+        if (matched?.title) {
+          label = compactProductLabel(matched.title, matched.colour);
+        }
+      } else if (isInternal && (label.length > 40 || /\([^)]*\)/.test(label) || /-\s*\d+\s*(?:m|mtr|meter)/i.test(label))) {
+        label = compactProductLabel(label);
+      }
+
+      nodes.push(
+        <a
+          key={`${keyPrefix}-lnk-${segCount++}`}
+          href={href}
+          className="chat-inline-link"
+          target={isInternal ? '_self' : '_blank'}
+          rel={isInternal ? undefined : 'noopener noreferrer'}
+          onClick={isInternal ? onNavigate : undefined}
+        >
+          {label}
+        </a>
+      );
+    } else if (match[3]) {
+      nodes.push(
+        <strong key={`${keyPrefix}-b-${segCount++}`}>
+          {renderInlineNodes(match[3], catalog, autoCandidates, onNavigate, `${keyPrefix}-bi-${segCount}`)}
+        </strong>
+      );
+    } else if (match[4]) {
+      nodes.push(
+        <em key={`${keyPrefix}-em-${segCount++}`}>
+          {renderInlineNodes(match[4], catalog, autoCandidates, onNavigate, `${keyPrefix}-emi-${segCount}`)}
+        </em>
+      );
+    }
+
+    lastIndex = tokenRegex.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    const tail = text.slice(lastIndex);
+    nodes.push(...linkifyPlainSegment(tail, autoCandidates, onNavigate, `${keyPrefix}-p-${segCount++}`));
+  }
+
+  return nodes;
+}
+
+type MarkdownBlock =
+  | { type: 'hr' }
+  | { type: 'heading'; text: string }
+  | { type: 'ul'; items: string[] }
+  | { type: 'ol'; items: string[] }
+  | { type: 'blockquote'; lines: string[] }
+  | { type: 'table'; headers: string[]; rows: string[][] }
+  | { type: 'paragraph'; lines: string[] };
+
+const isTableRowLine = (line: string) => /^\s*\|.+\|\s*$/.test(line);
+const isTableDividerLine = (line: string) =>
+  /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?)?\s*\|?\s*$/.test(line);
+const parseTableCells = (line: string) =>
+  line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim());
+
+function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
+  const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+  const blocks: MarkdownBlock[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) {
+      i++;
+      continue;
+    }
+
+    if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) {
+      blocks.push({ type: 'hr' });
+      i++;
+      continue;
+    }
+
+    const headingMatch = line.match(/^\s{0,3}#{2,4}\s+(.+?)\s*#*$/);
+    if (headingMatch) {
+      blocks.push({ type: 'heading', text: headingMatch[1] });
+      i++;
+      continue;
+    }
+
+    // Markdown table (requires at least 2 pipe lines; divider row is optional/skipped cleanly)
+    if (isTableRowLine(line) && i + 1 < lines.length && (isTableDividerLine(lines[i + 1]) || isTableRowLine(lines[i + 1]))) {
+      const headers = parseTableCells(line);
+      i++;
+      if (i < lines.length && isTableDividerLine(lines[i])) {
+        i++;
+      }
+      const rows: string[][] = [];
+      while (i < lines.length && isTableRowLine(lines[i])) {
+        if (!isTableDividerLine(lines[i])) {
+          rows.push(parseTableCells(lines[i]));
+        }
+        i++;
+      }
+      blocks.push({ type: 'table', headers, rows });
+      continue;
+    }
+
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, '').trim());
+        i++;
+      }
+      blocks.push({ type: 'blockquote', lines: quoteLines.filter(Boolean) });
+      continue;
+    }
+
+    if (/^\s*(?:[-*•])\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*(?:[-*•])\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*(?:[-*•])\s+/, '').trim());
+        i++;
+      }
+      blocks.push({ type: 'ul', items });
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, '').trim());
+        i++;
+      }
+      blocks.push({ type: 'ol', items });
+      continue;
+    }
+
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(lines[i]) &&
+      !/^\s{0,3}#{2,4}\s+/.test(lines[i]) &&
+      !/^\s*>\s?/.test(lines[i]) &&
+      !/^\s*(?:[-*•])\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !(isTableRowLine(lines[i]) && i + 1 < lines.length && (isTableDividerLine(lines[i + 1]) || isTableRowLine(lines[i + 1])))
+    ) {
+      paraLines.push(lines[i].trim());
+      i++;
+    }
+    if (paraLines.length > 0) {
+      blocks.push({ type: 'paragraph', lines: paraLines });
+    }
+  }
+
+  return blocks;
+}
+
 function renderFormattedAiText(
   rawText: string,
   catalog: CatalogItem[],
@@ -501,62 +688,94 @@ function renderFormattedAiText(
   }
   autoCandidates.sort((a, b) => (b.title?.length || 0) - (a.title?.length || 0));
 
-  const tokenRegex = /\[([^\]]+)\]\(((?:\/|https?:\/\/)[^)\s]+)\)|\*\*([^*]+)\*\*/g;
-  const nodes: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let segCount = 0;
-
-  while ((match = tokenRegex.exec(rawText)) !== null) {
-    if (match.index > lastIndex) {
-      const plain = rawText.slice(lastIndex, match.index);
-      nodes.push(...linkifyPlainSegment(plain, autoCandidates, onNavigate, `p-${segCount++}`));
+  const blocks = parseMarkdownBlocks(rawText);
+  return blocks.map((block, bIdx) => {
+    const key = `blk-${bIdx}`;
+    if (block.type === 'hr') {
+      return <hr key={key} className="chat-md-hr" />;
     }
-
-    if (match[1] && match[2]) {
-      let label = match[1].trim();
-      const href = match[2].trim();
-      const isInternal = href.startsWith('/');
-
-      // Replace SKU codes, slugs, or verbose catalog titles inside [label](url) with compact names
-      if (/^(?:ALIF-[A-Z0-9-]+|[a-z0-9]+(?:-[a-z0-9]+){2,})$/i.test(label)) {
-        const matched = findCatalogMatches(href, catalog, 1)[0] || findCatalogMatches(label, catalog, 1)[0];
-        if (matched?.title) {
-          label = compactProductLabel(matched.title, matched.colour);
-        }
-      } else if (isInternal && (label.length > 40 || /\([^)]*\)/.test(label) || /-\s*\d+\s*(?:m|mtr|meter)/i.test(label))) {
-        label = compactProductLabel(label);
-      }
-
-      nodes.push(
-        <a
-          key={`lnk-${segCount++}`}
-          href={href}
-          className="chat-inline-link"
-          target={isInternal ? '_self' : '_blank'}
-          rel={isInternal ? undefined : 'noopener noreferrer'}
-          onClick={isInternal ? onNavigate : undefined}
-        >
-          {label}
-        </a>
-      );
-    } else if (match[3]) {
-      nodes.push(
-        <strong key={`b-${segCount++}`}>
-          {renderFormattedAiText(match[3], catalog, msgCatalog, onNavigate)}
-        </strong>
+    if (block.type === 'heading') {
+      return (
+        <h4 key={key} className="chat-md-h">
+          {renderInlineNodes(block.text, catalog, autoCandidates, onNavigate, key)}
+        </h4>
       );
     }
-
-    lastIndex = tokenRegex.lastIndex;
-  }
-
-  if (lastIndex < rawText.length) {
-    const tail = rawText.slice(lastIndex);
-    nodes.push(...linkifyPlainSegment(tail, autoCandidates, onNavigate, `p-${segCount++}`));
-  }
-
-  return nodes;
+    if (block.type === 'ul') {
+      return (
+        <ul key={key} className="chat-md-list">
+          {block.items.map((itemText, liIdx) => (
+            <li key={`${key}-li-${liIdx}`}>
+              {renderInlineNodes(itemText, catalog, autoCandidates, onNavigate, `${key}-li-${liIdx}`)}
+            </li>
+          ))}
+        </ul>
+      );
+    }
+    if (block.type === 'ol') {
+      return (
+        <ol key={key} className="chat-md-ol">
+          {block.items.map((itemText, liIdx) => (
+            <li key={`${key}-li-${liIdx}`}>
+              {renderInlineNodes(itemText, catalog, autoCandidates, onNavigate, `${key}-li-${liIdx}`)}
+            </li>
+          ))}
+        </ol>
+      );
+    }
+    if (block.type === 'blockquote') {
+      return (
+        <blockquote key={key} className="chat-md-callout">
+          {block.lines.map((lineText, qIdx) => (
+            <React.Fragment key={`${key}-q-${qIdx}`}>
+              {qIdx > 0 && <br />}
+              {renderInlineNodes(lineText, catalog, autoCandidates, onNavigate, `${key}-q-${qIdx}`)}
+            </React.Fragment>
+          ))}
+        </blockquote>
+      );
+    }
+    if (block.type === 'table') {
+      return (
+        <div key={key} className="chat-md-table-wrap">
+          <table className="chat-md-table">
+            <thead>
+              <tr>
+                {block.headers.map((h, hIdx) => (
+                  <th key={`${key}-h-${hIdx}`}>
+                    {renderInlineNodes(h, catalog, autoCandidates, onNavigate, `${key}-h-${hIdx}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            {block.rows.length > 0 && (
+              <tbody>
+                {block.rows.map((row, rIdx) => (
+                  <tr key={`${key}-r-${rIdx}`}>
+                    {row.map((cell, cIdx) => (
+                      <td key={`${key}-c-${rIdx}-${cIdx}`}>
+                        {renderInlineNodes(cell, catalog, autoCandidates, onNavigate, `${key}-c-${rIdx}-${cIdx}`)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            )}
+          </table>
+        </div>
+      );
+    }
+    return (
+      <p key={key} className="chat-md-p">
+        {block.lines.map((lineText, pIdx) => (
+          <React.Fragment key={`${key}-l-${pIdx}`}>
+            {pIdx > 0 && <br />}
+            {renderInlineNodes(lineText, catalog, autoCandidates, onNavigate, `${key}-l-${pIdx}`)}
+          </React.Fragment>
+        ))}
+      </p>
+    );
+  });
 }
 
 function hydrateThreadCatalogPrices(msgs: Message[], liveCatalog: CatalogItem[]): Message[] {
