@@ -244,7 +244,8 @@ function detectComponentIntent(queryText, history) {
     }
 
     // Carry over previous trim/component role on short style refinements ("Heavy mirror ya zari work", "Dusri dikhao")
-    const hasExplicitSwitchNoun = /\b(suit|lehenga|lehnga|curated|set|fabric|kapda|kapde|saree|dress|anarkali|gown)\b/i.test(q);
+    const qWithoutHeader = q.replace(/\bfabric\s+source\b/gi, ' ');
+    const hasExplicitSwitchNoun = /\b(suit|lehenga|lehnga|curated|set|fabric|kapda|kapde|saree|dress|anarkali|gown)\b/i.test(qWithoutHeader);
     if (!requestedRole && !isTailoringQuery && !hasExplicitSwitchNoun && Array.isArray(history)) {
         const recentUsers = history
             .filter((h) => h?.role === 'user')
@@ -284,7 +285,24 @@ function detectComponentIntent(queryText, history) {
     return { requestedRole, rejectedRoles };
 }
 
+function parseIntakeAnswers(clientContext) {
+    const raw = Array.isArray(clientContext?.intakeAnswers) ? clientContext.intakeAnswers : [];
+    const entries = raw
+        .filter((e) => e && typeof e.answer === 'string' && e.answer.trim())
+        .map((e) => ({
+            id: String(e.id || '').toLowerCase(),
+            header: String(e.header || '').trim(),
+            answer: String(e.answer || '').trim()
+        }));
+    const joined = entries.map((e) => `${e.header} ${e.answer}`).join(' ').toLowerCase();
+    const byofOnly = /\b(khud\s*ka\s*kapda|own\s*fabric|own\s*cloth|sirf\s*(?:suit\s*|blouse\s*|lehenga\s*)?stitching)\b/i.test(joined);
+    const wantsCuratedSet = /\b(curated\s*set|ready\s*4-?pc|complete\s*budget\s*set)\b/i.test(joined);
+    const wantsFabricOnly = /\b(sirf\s*alif\.?\s*ka\s*fabric|sirf\s*unstitched|fabric\s*parcel)\b/i.test(joined);
+    return { entries, joined, byofOnly, wantsCuratedSet, wantsFabricOnly };
+}
+
 function extractSearchSignals(queryText, history, pageContext, clientContext) {
+    const intakeMeta = parseIntakeAnswers(clientContext);
     const historyUserText = Array.isArray(history)
         ? history
             .slice(-6)
@@ -292,7 +310,7 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
             .join(' ')
         : '';
 
-    const combinedCurrent = `${queryText || ''} ${(pageContext?.title || '')} ${(pageContext?.slug || '')}`
+    const combinedCurrent = `${queryText || ''} ${intakeMeta.joined} ${(pageContext?.title || '')} ${(pageContext?.slug || '')}`
         .toLowerCase()
         .replace(/[^\w\s-]/g, ' ');
 
@@ -319,16 +337,18 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
         }
     }
 
-    const qLower = (queryText || '').toLowerCase();
+    const qLower = `${queryText || ''} ${intakeMeta.joined}`.trim().toLowerCase();
     const wantsDiscount = /\b(discount|offer|offers|sale|deal|deals|off|sasta|saste|cheap|promo|combo|curated|budget)\b/i.test(qLower);
     const wantsFabricOnly =
-        /\b(kapda|kapde|fabric|cloth|material)\b/i.test(`${qLower} ${combinedHistory}`) &&
-        !/\b(lace|latkan|border|trim|piping|button)\b/i.test(qLower);
+        intakeMeta.wantsFabricOnly ||
+        (/\b(kapda|kapde|fabric|cloth|material)\b/i.test(`${qLower} ${combinedHistory}`) &&
+        !/\b(lace|latkan|border|trim|piping|button)\b/i.test(qLower));
 
     let maxBudget = null;
     const budgetMatch =
         qLower.match(/(?:under|below|upto|up to|within|less than|max|rs\.?|₹)\s*(\d{2,5})/i) ||
-        qLower.match(/(\d{2,5})\s*(?:tak|ke andar|k andar|mein|me|rs|rupees|budget)/i);
+        qLower.match(/(\d{2,5})\s*(?:tak|ke andar|k andar|mein|me|rs|rupees|budget)/i) ||
+        qLower.match(/₹?\s*\d{3,4}\s*[–-]\s*₹?\s*(\d{3,4})/);
     if (budgetMatch) {
         const parsed = Number(budgetMatch[1]);
         if (Number.isFinite(parsed) && parsed >= 10) {
@@ -336,9 +356,12 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
         }
     }
 
-    const rejectedTokens = extractRejectedTokens(history, queryText);
-    const desiredColourTerms = extractDesiredColourTerms(queryText, history, rejectedTokens);
-    const { requestedRole, rejectedRoles } = detectComponentIntent(queryText, history);
+    const rejectedTokens = extractRejectedTokens(history, qLower);
+    const desiredColourTerms = extractDesiredColourTerms(qLower, history, rejectedTokens);
+    let { requestedRole, rejectedRoles } = detectComponentIntent(qLower, history);
+    if (intakeMeta.wantsCuratedSet && !requestedRole) {
+        requestedRole = 'curated-set';
+    }
     const shortlistedSlugs = new Set(
         Array.isArray(clientContext?.shortlistedSlugs)
             ? clientContext.shortlistedSlugs.map((s) => String(s).toLowerCase())
@@ -367,6 +390,7 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
         rejectedRoles,
         shortlistedSlugs,
         turnSeed,
+        intakeMeta,
         rawQuery: qLower
     };
 }
@@ -675,6 +699,324 @@ function formatProductLine(p, eff, statusNote = '') {
     return `- ${p.title} | ${p.category} | ${priceText}${attrs ? ` | ${attrs}` : ''}${comboNote}${flagNote} | url: ${p.url} | card_id: ${p.slug}`;
 }
 
+function buildIntakeCardForTurn({
+    message,
+    signals,
+    clientContext,
+    hasImage,
+    isFrustrated,
+    isReadyToClose,
+    isPureFaqLookup,
+    isDeadEnd,
+    isGreetingOnly,
+    isCutOrTailorFollowup,
+    outfitGoal,
+    occasion,
+    styleVibe
+}) {
+    const q = String(message || '').toLowerCase();
+    const justSubmittedIntake = Array.isArray(clientContext?.intakeAnswers) && clientContext.intakeAnswers.length > 0;
+    const priorDone = Boolean(clientContext?.intakeCompleted || clientContext?.intakeDismissed);
+    const startsNewGarment = /\b(ek\s+aur|naya|new|ab\s+(?:ek|mujhe)\s+(?:lehenga|blouse|suit|saree|kurti))\b/i.test(q);
+
+    if (
+        justSubmittedIntake ||
+        (priorDone && !startsNewGarment) ||
+        hasImage ||
+        isFrustrated ||
+        isReadyToClose ||
+        isPureFaqLookup ||
+        isDeadEnd ||
+        isGreetingOnly ||
+        isCutOrTailorFollowup ||
+        signals.wantsFreshAlternative ||
+        signals.rawTokens.length === 0
+    ) {
+        return null;
+    }
+
+    // Specific single-item SKU / exact-colour+fabric queries skip intake (clarity already exists)
+    const hasSpecificFinish =
+        Boolean(signals.desiredColourTerms.size > 0 && signals.explicitFabricRequested) ||
+        /\b(alif-(?:set|lc|lt|fb|pd|dp)-\d+)\b/i.test(q);
+    if (hasSpecificFinish) {
+        return null;
+    }
+
+    // Only trigger on genuine outfit / tailoring / collection shopping starts
+    const isShoppingStart = /\b(blouse|suit|suits|lehenga|lehnga|ghagra|kurti|anarkali|sharara|gharara|coord|co-ord|saree|fabric|kapda|kapde|lace|latkan|outfit|suggest|silwana|banwana|bnwana|lena|leni|dikhao|chahiye|partywear|bridal|wedding|shaadi|shadi|haldi|mehendi)\b/i.test(q);
+    const onlyFeasibilityRateQuestion = /\b(kitna\s*(?:rate|charge|paisa)|2\s*din|kab\s*tak|urgent\s*(?:ho|mil))\b/i.test(q) && !/\b(banwana|bnwana|silwana|lena|leni|suggest|dikhao)\b/i.test(q);
+    if (!isShoppingStart || onlyFeasibilityRateQuestion) {
+        return null;
+    }
+
+    // If customer explicitly asks for simple trim category with colour (e.g. "silver latkan dikhao"), skip intake
+    if ((signals.requestedRole === 'lace' || signals.requestedRole === 'latkan' || signals.requestedRole === 'lining' || signals.requestedRole === 'dupatta') && signals.desiredColourTerms.size > 0) {
+        return null;
+    }
+
+    const goal =
+        /\b(blouse)\b/i.test(q) ? 'blouse' :
+        /\b(lehenga|lehnga|ghagra|chaniya)\b/i.test(q) ? 'lehenga' :
+        /\b(suit|suits|salwar|anarkali|sharara|gharara|coord|co-ord|kurti)\b/i.test(q) ? 'suit' :
+        /\b(lace|latkan|saree)\b/i.test(q) ? 'saree-finishing' :
+        /\b(fabric|kapda|kapde)\b/i.test(q) ? 'fabric' :
+        (outfitGoal !== 'unknown' ? outfitGoal : 'general');
+
+    const questions = [];
+
+    if (goal === 'blouse') {
+        questions.push({
+            id: 'source',
+            header: 'Fabric Source',
+            prompt: 'Aapko alif. ka fabric lekar customize blouse banwana hai ya aapke paas khud ka kapda hai?',
+            allowCustom: true,
+            customPlaceholder: 'Jaise: mere paas white silk saree hai...',
+            options: [
+                { label: 'alif. se fabric + stitching dono', hint: 'Pasand ka kapda + custom fitting silai' },
+                { label: 'Sirf alif. ka fabric chahiye', hint: 'Cut piece / running meter fabric' },
+                { label: 'Khud ka kapda hai (Sirf stitching)', hint: 'Blouse silai ₹120–₹500, 7-day free correction' }
+            ]
+        });
+        if (styleVibe === 'unknown') {
+            questions.push({
+                id: 'vibe',
+                header: 'Look & Work',
+                prompt: 'Agar alif. se kapda lena hai, to blouse me kaisa look pasand aayega?',
+                allowCustom: true,
+                customPlaceholder: 'Jaise: golden border ya pearl work chahiye...',
+                showIf: { questionId: 'source', notEquals: ['Khud ka kapda hai (Sirf stitching)'] },
+                options: [
+                    { label: 'Heavy bridal zari / sequin', hint: 'Wedding aur heavy designer saree ke liye' },
+                    { label: 'Festive shimmer (Banarasi / Crush)', hint: 'Rich festive glow with comfortable drape' },
+                    { label: 'Simple plain satin / georgette', hint: 'Clean elegant look' }
+                ]
+            });
+        }
+        if (occasion === 'unknown') {
+            questions.push({
+                id: 'occasion',
+                header: 'Function',
+                prompt: 'Aap kis function ke liye blouse dekh rahe hain?',
+                allowCustom: true,
+                customPlaceholder: 'Apna function ya event likhein...',
+                options: [
+                    { label: 'Wedding / Bridal / Reception', hint: 'Rich celebratory look' },
+                    { label: 'Haldi / Mehendi / Puja', hint: 'Bright festive shades' },
+                    { label: 'Party ya everyday wear', hint: 'Light comfort fit' }
+                ]
+            });
+        }
+        if (signals.desiredColourTerms.size === 0) {
+            questions.push({
+                id: 'theme',
+                header: 'Colour / Theme',
+                prompt: 'Aapki saree ya function ka koi specific colour theme hai?',
+                allowCustom: true,
+                customPlaceholder: 'Apni saree ka colour likhein (e.g. white & gold)...',
+                showIf: { questionId: 'source', notEquals: ['Khud ka kapda hai (Sirf stitching)'] },
+                options: [
+                    { label: 'Gold / Yellow / Haldi', hint: 'Banarasi aur mustard shades' },
+                    { label: 'Red / Maroon / Rani Pink', hint: 'Classic bridal aur festive shades' },
+                    { label: 'White / Ivory / Pastel', hint: 'Subtle graceful tones' },
+                    { label: 'Koi bhi best saree match chalega', hint: 'Stylist sabse best options dikhayega' }
+                ]
+            });
+        }
+        questions.push({
+            id: 'cut_style',
+            header: 'Blouse Pattern',
+            prompt: 'Blouse ka stitching design aur fitting kaisa rakhna hai?',
+            allowCustom: true,
+            customPlaceholder: 'Jaise: boat neck, 3/4 sleeves, back dori...',
+            showIf: { questionId: 'source', notEquals: ['Sirf alif. ka fabric chahiye'] },
+            options: [
+                { label: 'Princess-Cut / Padded Designer', hint: 'Tailored festive structure' },
+                { label: 'Classic Plain / Back Hook', hint: 'Clean comfortable daily fit' },
+                { label: 'Deep Back / Stylish Sleeves', hint: 'Custom boutique detailing' }
+            ]
+        });
+    } else if (goal === 'suit') {
+        questions.push({
+            id: 'mode',
+            header: 'Type',
+            prompt: 'Suit ke liye aap kis tarah ka option dekhna chahenge?',
+            allowCustom: true,
+            customPlaceholder: 'Jaise: anarkali, sharara, ya cotton suit...',
+            options: [
+                { label: 'Ready 4-pc Curated Set (with lining)', hint: 'Matching top, bottom, dupatta + 3.5m astar' },
+                { label: 'Loose fabric + custom stitching', hint: 'Apne hisab se kapda aur fit' },
+                { label: 'Sirf unstitched set / fabric lena hai', hint: 'Parcel ya store pickup' },
+                { label: 'Khud ka kapda (Sirf stitching)', hint: 'Suit silai ₹250–₹500' }
+            ]
+        });
+        if (occasion === 'unknown') {
+            questions.push({
+                id: 'occasion',
+                header: 'Occasion',
+                prompt: 'Ye suit kis function ya usage ke liye chahiye?',
+                allowCustom: true,
+                customPlaceholder: 'Jaise: didi ki sangeet, office, Eid...',
+                options: [
+                    { label: 'Wedding / Sangeet / Party', hint: 'Rich zari aur festive shine' },
+                    { label: 'Haldi / Mehendi', hint: 'Vibrant yellow / green / pink themes' },
+                    { label: 'Festive / Puja / Casual', hint: 'Graceful everyday comfort' }
+                ]
+            });
+        }
+        if (styleVibe === 'unknown') {
+            questions.push({
+                id: 'vibe',
+                header: 'Fabric Feel',
+                prompt: 'Kapde aur work me kaisa feel pasand aayega?',
+                allowCustom: true,
+                customPlaceholder: 'Jaise: crush silk, georgette, banarasi...',
+                showIf: { questionId: 'mode', notEquals: ['Khud ka kapda (Sirf stitching)'] },
+                options: [
+                    { label: 'Heavy sequin / zari look', hint: 'Grand celebratory shine' },
+                    { label: 'Soft flowy Fandy / Georgette', hint: 'Lightweight comfortable fall' },
+                    { label: 'Subtle sober elegance', hint: 'Clean class bina heavy work ke' }
+                ]
+            });
+        }
+        if (signals.maxBudget === null) {
+            questions.push({
+                id: 'budget',
+                header: 'Budget',
+                prompt: 'Approx kitne budget range me options dikhaun?',
+                allowCustom: true,
+                customPlaceholder: 'Apna budget likhein (e.g. ₹1200 tak)...',
+                showIf: { questionId: 'mode', notEquals: ['Khud ka kapda (Sirf stitching)'] },
+                options: [
+                    { label: '₹800 – ₹1,400', hint: 'Best value curated sets & discounts' },
+                    { label: '₹1,400 – ₹2,500', hint: 'Designer loose mixes & premium work' },
+                    { label: 'Budget flexible (Sabse best dikhao)', hint: 'Look aur quality priority par' }
+                ]
+            });
+        }
+    } else if (goal === 'lehenga') {
+        questions.push({
+            id: 'mode',
+            header: 'Lehenga Route',
+            prompt: 'Lehenga aap kis tarah ready karwana chahte hain?',
+            allowCustom: true,
+            customPlaceholder: 'Apni requirement likhein...',
+            options: [
+                { label: 'Complete Budget Curated Set (₹1,350)', hint: 'Top, bottom, dupatta + 3.5m lining saath' },
+                { label: 'Heavy flare loose custom build', hint: '3–4.5m lehenga gher + matching blouse' },
+                { label: 'Khud ka kapda (Sirf lehenga stitching)', hint: 'Lehenga silai ₹350–₹1,200' }
+            ]
+        });
+        questions.push({
+            id: 'flare',
+            header: 'Gher / Flare',
+            prompt: 'Lehenga ka gher aur budget balance kaisa rakhna hai?',
+            allowCustom: true,
+            customPlaceholder: 'Jaise: 3.5 meter gher chahiye...',
+            showIf: { questionId: 'mode', notEquals: ['Complete Budget Curated Set (₹1,350)'] },
+            options: [
+                { label: 'Clean 3m A-line (Budget friendly)', hint: 'Smart gher kam kharch me' },
+                { label: 'Grand 4–4.5m bridal gher', hint: 'Full voluminous royal flare' }
+            ]
+        });
+        if (styleVibe === 'unknown') {
+            questions.push({
+                id: 'vibe',
+                header: 'Fabric Style',
+                prompt: 'Kis tarah ka fabric look pasand karenge?',
+                allowCustom: true,
+                customPlaceholder: 'Apna preferred fabric/colour likhein...',
+                showIf: { questionId: 'mode', equalsAny: ['Heavy flare loose custom build'] },
+                options: [
+                    { label: 'Crush Silk festive shimmer', hint: 'Light glitter & structured fall' },
+                    { label: 'Banarasi silk zari brocade', hint: 'Traditional royal weave' },
+                    { label: 'Heavy Sequin / Mirror Net', hint: 'Bridal party glamour' }
+                ]
+            });
+        }
+        questions.push({
+            id: 'timeline',
+            header: 'Delivery Time',
+            prompt: 'Aapko outfit kab tak ready chahiye?',
+            allowCustom: true,
+            customPlaceholder: 'Apni date ya city likhein...',
+            options: [
+                { label: 'Normal 7–10 days', hint: 'Standard tailoring & fitting' },
+                { label: 'Urgent 24–48h slot (Sahibganj)', hint: 'No extra urgent charge' },
+                { label: 'Sirf unstitched kapda chahiye', hint: 'Fast dispatch / store pickup' }
+            ]
+        });
+    } else {
+        questions.push({
+            id: 'goal',
+            header: 'Category',
+            prompt: goal === 'saree-finishing'
+                ? 'Saree ya outfit me aapko exactly kya match karna hai?'
+                : 'Aap aaj kis category me sabse pehle dekhna chahenge?',
+            allowCustom: true,
+            customPlaceholder: 'Batayein aapko kya chahiye...',
+            options: goal === 'saree-finishing'
+                ? [
+                    { label: 'Saree ke liye matching Lace / Border', hint: 'Velvet, Sequin, Pearl, Cutwork ₹15–₹100/m' },
+                    { label: 'Blouse / Lehenga ke Latkans & Tassels', hint: 'Gota, Kaudi, Pearl, Pipe ₹20–₹150' },
+                    { label: 'Saree Fall-Pico ya matching Blouse fabric', hint: 'Complete finishing touch' }
+                ]
+                : [
+                    { label: 'Suit Sets & Ready Combos', hint: '3-piece & 4-piece sets with lining' },
+                    { label: 'Designer Fabrics (Per Meter)', hint: 'Banarasi, Crush, Fandy, Net, Tissue Silk' },
+                    { label: 'Custom Tailoring Service', hint: 'Blouse, Suit, Lehenga custom stitching' }
+                ]
+        });
+        if (occasion === 'unknown') {
+            questions.push({
+                id: 'occasion',
+                header: 'Function',
+                prompt: 'Kis occasion ya function ke liye lena hai?',
+                allowCustom: true,
+                customPlaceholder: 'Function ya timing likhein...',
+                options: [
+                    { label: 'Wedding / Bridal / Reception' },
+                    { label: 'Haldi / Mehendi / Sangeet' },
+                    { label: 'Casual / Daily / Gift' }
+                ]
+            });
+        }
+        if (signals.desiredColourTerms.size === 0) {
+            questions.push({
+                id: 'theme',
+                header: 'Colour Theme',
+                prompt: 'Koi specific colour ya theme pasand hai?',
+                allowCustom: true,
+                customPlaceholder: 'Apna pasandida colour likhein...',
+                options: [
+                    { label: 'Red / Wine Maroon / Rani', hint: 'Classic festive shades' },
+                    { label: 'Yellow / Mustard / Green', hint: 'Haldi & Mehendi favourites' },
+                    { label: 'White / Ivory / Pastel / Gold', hint: 'Soft subtle elegance' },
+                    { label: 'Best mixed varieties dikhao', hint: 'Top curated varieties' }
+                ]
+            });
+        }
+    }
+
+    const trimmedQuestions = questions.slice(0, 5);
+    if (trimmedQuestions.length < 2) return null;
+
+    const titleMap = {
+        blouse: 'Custom Blouse Guide',
+        suit: 'Suit Selection Guide',
+        lehenga: 'Lehenga Build Guide',
+        'saree-finishing': 'Saree & Trim Guide',
+        fabric: 'Fabric Match Guide',
+        general: 'Boutique Styling Guide'
+    };
+
+    return {
+        id: `${goal}-intake-${Date.now()}`,
+        title: titleMap[goal] || 'Boutique Styling Guide',
+        questions: trimmedQuestions
+    };
+}
+
 function analyzeSalesContext({
     message,
     history,
@@ -682,6 +1024,7 @@ function analyzeSalesContext({
     products,
     topMatched,
     signals,
+    clientContext,
     locCtx,
     hasImage,
     wantsHistory,
@@ -813,6 +1156,9 @@ function analyzeSalesContext({
         !crispRejection &&
         (asksReadymade || !colourMatchedTop || hasExactUnavailableToken || (topMatched.length > 0 && topMatched[0].score < 10 && signals.rawTokens.length >= 2 && !signals.wantsDiscount));
 
+    const intakeMeta = signals.intakeMeta || { byofOnly: false, entries: [] };
+    const effectiveTailoringOrUrgency = asksTailoringRateOrUrgency || intakeMeta.byofOnly;
+
     // 4. Route Buyer Archetype & Pick Single Best Move
     let archetype = 'general-consultation';
     let strategyDirective = 'Match request concisely and ask 1 warm clarifying question if needed.';
@@ -820,7 +1166,29 @@ function analyzeSalesContext({
     let askMode = 'ASK_MAX_ONE';
     let cardMode = 'SHOW_IF_NEW_PRODUCT';
 
-    if (isFrustrated) {
+    const intakeCard = buildIntakeCardForTurn({
+        message,
+        signals,
+        clientContext,
+        hasImage,
+        isFrustrated,
+        isReadyToClose,
+        isPureFaqLookup,
+        isDeadEnd,
+        isGreetingOnly,
+        isCutOrTailorFollowup,
+        outfitGoal,
+        occasion,
+        styleVibe
+    });
+
+    if (intakeCard) {
+        archetype = 'guided-intake-card';
+        askMode = 'ASK_NONE';
+        cardMode = 'SHOW_TWO_TEASERS';
+        trustHook = '';
+        strategyDirective = `ACTIVE INTERACTIVE STEPPER CARD ATTACHED: Reply in 1-2 short warm Hinglish lines showcasing **exactly 2 diverse teaser products** via [SHOW_ITEMS: id1, id2] right above the stepped questions ("${intakeCard.title}"). Tell customer to quickly pick their preferences below for exact matches. Do NOT write bullet lists of questions in prose, and DO NOT emit [QUICK_REPLIES].`;
+    } else if (isFrustrated) {
         archetype = 'de-escalation';
         askMode = 'ASK_NONE';
         cardMode = 'NO_CARDS';
@@ -845,9 +1213,9 @@ function analyzeSalesContext({
         archetype = 'out-of-stock-recovery';
         strategyDirective = `DEAD-END RECOVERY: ${asksReadymade ? 'Clearly explain alif. unstitched fabrics + ready curated sets deta hai aur custom stitching karta hai (readymade stitched racks nahi).' : 'Honestly note exact shade/material stock me nahi hai.'} Suggest closest matching options below + offer Bring Your Own Fabric (BYOF) custom stitching OR WhatsApp shop stock check ([BOOK_WHATSAPP: {"type":"inquiry",...}]).`;
         trustHook = 'Custom BYOF stitching ₹250-₹1,200 | 7-day free fitting correction';
-    } else if (asksTailoringRateOrUrgency) {
+    } else if (effectiveTailoringOrUrgency) {
         archetype = 'tailoring-rate-urgency';
-        strategyDirective = 'RATE & URGENCY CONVERSION: Give starting-to-designer price breakdown (plain vs padded/designer) cleanly. Highlight 24-48h urgent stitching with ZERO extra fee (Sahibganj) + convenient WhatsApp/purane kapde se naap (no trial wait), then invite slot confirmation.';
+        strategyDirective = `${intakeMeta.byofOnly ? 'BYOF OWN-FABRIC TAILORING: Do NOT recommend buying new store fabric unless asked! ' : ''}Give clear stitching rate range for the requested style (plain vs padded/designer) + [SHOW_ITEMS: matching_service_slug], highlight 24-48h urgent stitching with ₹0 extra fee (Sahibganj) + WhatsApp/purane kapde se naap, and invite booking via [BOOK_WHATSAPP].`;
         trustHook = '24h express urgent slot at ₹0 extra charge | 7-day free alteration | WhatsApp/old-garment naap';
     } else if (isPureFaqLookup) {
         archetype = 'faq-info';
@@ -917,7 +1285,7 @@ function analyzeSalesContext({
         lines.push(`Relevant Trust Proof -> ${trustHook}`);
     }
 
-    return { bagEntries, salesBriefText: lines.join('\n') };
+    return { bagEntries, salesBriefText: lines.join('\n'), intakeCard };
 }
 
 function formatDynamicContext(ctxData, message, history, clientContext, todayIST, hasImage = false) {
@@ -950,6 +1318,7 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
         products,
         topMatched,
         signals,
+        clientContext,
         locCtx,
         hasImage,
         wantsHistory,
@@ -1032,7 +1401,7 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
         lines.push(`- ${s.title}: ${startText}${includeDesc && s.description ? ` | ${s.description.slice(0, 140)}` : ''} | url: ${s.url} | card_id: ${s.slug}`);
     }
 
-    return { contextText: lines.join('\n'), wantsHistory, wantsPolicy };
+    return { contextText: lines.join('\n'), wantsHistory, wantsPolicy, intakeCard: salesMeta.intakeCard || null };
 }
 
 function selectCompactKnowledge(knowledgeText, wantsHistory, wantsPolicy) {
@@ -1137,7 +1506,7 @@ Never emit [QUICK_REPLIES] when frustrated/closing/ASK_NONE or simple factual re
 2. [SHOW_ITEMS: card_id1, card_id2, ...]: Pick 1 to 4 BEST matching card_id values from TOP MATCHING PRODUCTS FOR CURRENT QUERY and emit ONE tag at the end:
    - CATALOG VARIETY RULE: Do NOT repeat the same 2-3 products across every query. Actively show varied fabrics, styles, colours, and price points from the 16 diverse TOP MATCHING PRODUCTS below! When customer says "aur dikhao" / "more options", show completely fresh items NOT marked 'already shown earlier'.
    - REQUIRED WHEN SHOWING OPTIONS: Whenever you introduce/recommend specific product options by blue link OR customer asks "dikhao" / "dusri dikhao" OR selects an add-on like astar whose card hasn't appeared yet, YOU MUST emit [SHOW_ITEMS: ...] so the visual cards render immediately!
-   - NEVER REPEAT ON CUT/TAILOR Q&A OR REJECTIONS: Check 'Card Mode:' in SALES BRIEF. If Card Mode is NO_CARDS or NO_REPEAT_SHOWN_CARDS, omit [SHOW_ITEMS] for items marked 'already shown earlier'. Never re-show rejected items when customer asked for "dusri".
+   - NEVER REPEAT ON CUT/TAILOR Q&A OR REJECTIONS: Check 'Card Mode:' in SALES BRIEF. If Card Mode is SHOW_TWO_TEASERS (interactive guide card below), pick **exactly 2** varied teaser card_ids in [SHOW_ITEMS] and keep text to 1-2 short lines without listing the questions in text or emitting [QUICK_REPLIES]. If Card Mode is NO_CARDS or NO_REPEAT_SHOWN_CARDS, omit [SHOW_ITEMS] for items marked 'already shown earlier'. Never re-show rejected items when customer asked for "dusri".
    - EXACT COMPONENT ROLE MATCHING: When asked for a blouse/top fabric, lining, lace, or latkan, return ONLY matching [Role: ...] items. Never recommend bottom fabric for a blouse, and never mix rejected shades.
 3. SHOPPING BAG TAGS — STRICT HONESTY ([REMOVE_FROM_BAG] & [ADD_TO_BAG]):
    - [REMOVE_FROM_BAG: card_id1, ...]: Emit using exact [card_id: ...] from CUSTOMER BAG whenever asked to remove/replace bag items. NEVER claim "bag se hata diya" without emitting [REMOVE_FROM_BAG].
@@ -1274,7 +1643,7 @@ exports.handler = async (event) => {
 
         const todayIST = getTodayIST();
         const hasImage = Boolean(image && typeof image.data === 'string' && image.data.length > 0);
-        const { contextText, wantsHistory, wantsPolicy } = formatDynamicContext(
+        const { contextText, wantsHistory, wantsPolicy, intakeCard } = formatDynamicContext(
             bundledAiContext,
             message,
             history,
@@ -1375,6 +1744,7 @@ exports.handler = async (event) => {
             headers: corsHeaders,
             body: JSON.stringify({
                 reply,
+                intakeCard: intakeCard || undefined,
                 meta: {
                     model: usedModel,
                     catalogUpdatedAt: bundledAiContext.generatedAt || null,

@@ -47,6 +47,41 @@ interface WhatsAppBooking {
   notes?: string;
 }
 
+interface IntakeQuestionOption {
+  label: string;
+  hint?: string;
+}
+
+interface IntakeCondition {
+  questionId: string;
+  equalsAny?: string[];
+  notEquals?: string[];
+}
+
+interface IntakeQuestion {
+  id: string;
+  header: string;
+  prompt: string;
+  multi?: boolean;
+  allowCustom?: boolean;
+  customPlaceholder?: string;
+  options: IntakeQuestionOption[];
+  showIf?: IntakeCondition;
+}
+
+interface IntakeCardData {
+  id: string;
+  title: string;
+  questions: IntakeQuestion[];
+}
+
+interface IntakeAnswerPayload {
+  id: string;
+  header: string;
+  prompt: string;
+  answer: string;
+}
+
 interface Message {
   id: string;
   role: 'ai' | 'user';
@@ -57,6 +92,9 @@ interface Message {
   removedItems?: string[];
   quickReplies?: string[];
   booking?: WhatsAppBooking;
+  intakeCard?: IntakeCardData;
+  intakeStatus?: 'pending' | 'submitted' | 'dismissed';
+  intakeSummary?: IntakeAnswerPayload[];
 }
 
 interface GeminiPart {
@@ -799,6 +837,232 @@ function hydrateThreadCatalogPrices(msgs: Message[], liveCatalog: CatalogItem[])
   });
 }
 
+function getVisibleIntakeQuestions(
+  questions: IntakeQuestion[],
+  answers: Record<string, string>
+): IntakeQuestion[] {
+  return questions.filter((q) => {
+    if (!q.showIf) return true;
+    const parentVal = answers[q.showIf.questionId];
+    if (!parentVal) return true;
+    if (Array.isArray(q.showIf.equalsAny) && q.showIf.equalsAny.length > 0) {
+      return q.showIf.equalsAny.includes(parentVal);
+    }
+    if (Array.isArray(q.showIf.notEquals) && q.showIf.notEquals.length > 0) {
+      return !q.showIf.notEquals.includes(parentVal);
+    }
+    return true;
+  });
+}
+
+function IntakeWizardCard({
+  card,
+  status,
+  savedSummary,
+  disabled,
+  onSubmit,
+  onSkip,
+}: {
+  card: IntakeCardData;
+  status?: 'pending' | 'submitted' | 'dismissed';
+  savedSummary?: IntakeAnswerPayload[];
+  disabled?: boolean;
+  onSubmit: (answers: IntakeAnswerPayload[]) => void;
+  onSkip: () => void;
+}) {
+  const [stepIdx, setStepIdx] = useState(0);
+  const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
+  const [customOpen, setCustomOpen] = useState<Record<string, boolean>>({});
+  const [customInput, setCustomInput] = useState<Record<string, string>>({});
+
+  if (status === 'submitted' && Array.isArray(savedSummary) && savedSummary.length > 0) {
+    return (
+      <div className="chat-intake-receipt">
+        <div className="chat-intake-receipt-title">{card.title}</div>
+        <div className="chat-intake-receipt-items">
+          {savedSummary.map((entry) => (
+            <span key={entry.id} className="chat-intake-receipt-line">
+              <strong>{entry.header}:</strong> {entry.answer}
+            </span>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'dismissed') {
+    return (
+      <div className="chat-intake-skipped">
+        {card.title} skipped — aap apni pasand seedha type kar sakte hain.
+      </div>
+    );
+  }
+
+  const visibleQuestions = getVisibleIntakeQuestions(card.questions, draftAnswers);
+  if (visibleQuestions.length === 0) return null;
+
+  const safeIdx = Math.min(stepIdx, visibleQuestions.length - 1);
+  const activeQ = visibleQuestions[safeIdx];
+  const currentVal = draftAnswers[activeQ.id] || '';
+  const isCustomOpen = Boolean(customOpen[activeQ.id]);
+  const isLastStep = safeIdx >= visibleQuestions.length - 1;
+
+  const finalizeAnswers = (nextAnswers: Record<string, string>) => {
+    const finalQs = getVisibleIntakeQuestions(card.questions, nextAnswers);
+    const payload: IntakeAnswerPayload[] = finalQs
+      .map((q) => ({
+        id: q.id,
+        header: q.header,
+        prompt: q.prompt,
+        answer: (nextAnswers[q.id] || '').trim(),
+      }))
+      .filter((x) => Boolean(x.answer));
+    if (payload.length > 0) {
+      onSubmit(payload);
+    }
+  };
+
+  const commitStepValue = (val: string) => {
+    if (disabled) return;
+    const clean = val.trim();
+    if (!clean) return;
+    const nextAnswers = { ...draftAnswers, [activeQ.id]: clean };
+    setDraftAnswers(nextAnswers);
+
+    const nextVisible = getVisibleIntakeQuestions(card.questions, nextAnswers);
+    const curPos = nextVisible.findIndex((q) => q.id === activeQ.id);
+    const nextIdx = curPos !== -1 ? curPos + 1 : safeIdx + 1;
+
+    setTimeout(() => {
+      if (nextIdx < nextVisible.length) {
+        setStepIdx(nextIdx);
+      } else {
+        finalizeAnswers(nextAnswers);
+      }
+    }, 150);
+  };
+
+  const handleCustomSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const val = (customInput[activeQ.id] || '').trim();
+    if (!val || disabled) return;
+    commitStepValue(val);
+  };
+
+  return (
+    <div className="chat-intake-card" aria-label={card.title}>
+      <div className="chat-intake-head">
+        <div className="chat-intake-head-meta">
+          <span className="chat-intake-title">{card.title}</span>
+          <span className="chat-intake-step-badge">
+            Step {safeIdx + 1} of {visibleQuestions.length}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="chat-intake-skip-btn"
+          onClick={onSkip}
+          disabled={disabled}
+        >
+          Skip
+        </button>
+      </div>
+
+      <div className="chat-intake-progress" aria-hidden="true">
+        {visibleQuestions.map((q, idx) => (
+          <span
+            key={q.id}
+            className={`chat-intake-seg ${idx < safeIdx ? 'is-done' : idx === safeIdx ? 'is-active' : ''}`}
+          />
+        ))}
+      </div>
+
+      <div className="chat-intake-prompt">{activeQ.prompt}</div>
+
+      <div className="chat-intake-options" role="radiogroup" aria-label={activeQ.header}>
+        {activeQ.options.map((opt) => {
+          const isSelected = currentVal === opt.label;
+          return (
+            <button
+              key={opt.label}
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              className={`chat-intake-opt-row ${isSelected ? 'is-selected' : ''}`}
+              onClick={() => {
+                setCustomOpen((prev) => ({ ...prev, [activeQ.id]: false }));
+                commitStepValue(opt.label);
+              }}
+              disabled={disabled}
+            >
+              <span className="chat-intake-radio" aria-hidden="true">
+                {isSelected && <span className="chat-intake-radio-dot" />}
+              </span>
+              <span className="chat-intake-opt-text">
+                <span className="chat-intake-opt-label">{opt.label}</span>
+                {opt.hint && <span className="chat-intake-opt-hint">{opt.hint}</span>}
+              </span>
+            </button>
+          );
+        })}
+
+        {activeQ.allowCustom !== false && (
+          <div className="chat-intake-custom-wrap">
+            {!isCustomOpen ? (
+              <button
+                type="button"
+                className="chat-intake-opt-row chat-intake-custom-trigger"
+                onClick={() => setCustomOpen((prev) => ({ ...prev, [activeQ.id]: true }))}
+                disabled={disabled}
+              >
+                <span className="chat-intake-radio" aria-hidden="true" />
+                <span className="chat-intake-opt-text">
+                  <span className="chat-intake-opt-label">Kuch aur / Apna detail likhein...</span>
+                  {activeQ.customPlaceholder && (
+                    <span className="chat-intake-opt-hint">{activeQ.customPlaceholder}</span>
+                  )}
+                </span>
+              </button>
+            ) : (
+              <form className="chat-intake-custom-form" onSubmit={handleCustomSubmit}>
+                <input
+                  type="text"
+                  className="chat-intake-custom-input"
+                  value={customInput[activeQ.id] || ''}
+                  onChange={(e) => setCustomInput((prev) => ({ ...prev, [activeQ.id]: e.target.value }))}
+                  placeholder={activeQ.customPlaceholder || 'Apni preference yahan likhein...'}
+                  autoFocus
+                  disabled={disabled}
+                />
+                <button
+                  type="submit"
+                  className="chat-intake-custom-go"
+                  disabled={disabled || !(customInput[activeQ.id] || '').trim()}
+                >
+                  {isLastStep ? 'See Matches' : 'Next'}
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+      </div>
+
+      {safeIdx > 0 && (
+        <div className="chat-intake-foot">
+          <button
+            type="button"
+            className="chat-intake-back-btn"
+            onClick={() => setStepIdx((prev) => Math.max(0, prev - 1))}
+            disabled={disabled}
+          >
+            Back
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function AIChatWidget({
   initialOpen = false,
   initialMessage = '',
@@ -1054,7 +1318,11 @@ export default function AIChatWidget({
     refreshThreadsList();
   };
 
-  const sendMessage = async (rawText: string) => {
+  const sendMessage = async (
+    rawText: string,
+    intakeAnswersPayload?: IntakeAnswerPayload[],
+    messagesOverride?: Message[]
+  ) => {
     const text = rawText.trim();
     const attached = pendingImage;
     if ((!text && !attached) || isLoading) return;
@@ -1063,6 +1331,7 @@ export default function AIChatWidget({
     setShowPlusMenu(false);
     setPendingImage(null);
 
+    const activeMsgs = messagesOverride || messages;
     const userMsgId = 'msg-' + Date.now();
     const displayUserText = text || 'Matching outfit/design suggestions for this photo';
     const nextUserMsg: Message = {
@@ -1072,7 +1341,7 @@ export default function AIChatWidget({
       imagePreview: attached?.previewUrl,
     };
 
-    const nextMessages = [...messages, nextUserMsg];
+    const nextMessages = [...activeMsgs, nextUserMsg];
     setMessages(nextMessages);
 
     const historyText = text || '[Uploaded outfit/design photo for boutique styling match]';
@@ -1087,7 +1356,7 @@ export default function AIChatWidget({
 
     const baseContext = collectClientChatContext();
     const shortlistedSlugs: string[] = [];
-    for (const m of messages) {
+    for (const m of activeMsgs) {
       if (Array.isArray(m.catalog)) {
         for (const item of m.catalog) {
           const slug =
@@ -1102,6 +1371,13 @@ export default function AIChatWidget({
     const clientContext = {
       ...baseContext,
       shortlistedSlugs: shortlistedSlugs.slice(-24),
+      intakeCompleted:
+        Boolean(intakeAnswersPayload && intakeAnswersPayload.length > 0) ||
+        activeMsgs.some((m) => m.intakeStatus === 'submitted'),
+      intakeDismissed: activeMsgs.some((m) => m.intakeStatus === 'dismissed'),
+      ...(intakeAnswersPayload && intakeAnswersPayload.length > 0
+        ? { intakeAnswers: intakeAnswersPayload }
+        : {}),
     };
 
     try {
@@ -1170,6 +1446,11 @@ export default function AIChatWidget({
           setAddedFeedbackMap((prev) => ({ ...prev, ...feedbackUpdates }));
         }
 
+        const serverIntakeCard: IntakeCardData | undefined =
+          data.intakeCard && Array.isArray(data.intakeCard.questions) && data.intakeCard.questions.length >= 2
+            ? data.intakeCard
+            : undefined;
+
         const aiMsgId = 'ai-' + Date.now();
         const aiMsg: Message = {
           id: aiMsgId,
@@ -1178,8 +1459,10 @@ export default function AIChatWidget({
           catalog: matchedItems,
           addedItems: autoAddedNames.length > 0 ? autoAddedNames : undefined,
           removedItems: removedNames.length > 0 ? removedNames : undefined,
-          quickReplies,
+          quickReplies: serverIntakeCard ? undefined : quickReplies,
           booking,
+          intakeCard: serverIntakeCard,
+          intakeStatus: serverIntakeCard ? 'pending' : undefined,
         };
 
         const finalMessages = [...nextMessages, aiMsg];
@@ -1233,8 +1516,31 @@ export default function AIChatWidget({
     }
   };
 
-  const sendMessageRef = useRef<(rawText: string) => Promise<void>>(sendMessage);
-  sendMessageRef.current = sendMessage;
+  const sendMessageRef = useRef<(rawText: string) => Promise<void>>((t) => sendMessage(t));
+  sendMessageRef.current = (t: string) => sendMessage(t);
+
+  const handleIntakeSubmit = async (msgId: string, answers: IntakeAnswerPayload[]) => {
+    const targetMsg = messages.find((m) => m.id === msgId);
+    const updatedMsgs = messages.map((m) =>
+      m.id === msgId
+        ? { ...m, intakeStatus: 'submitted' as const, intakeSummary: answers }
+        : m
+    );
+    setMessages(updatedMsgs);
+    const prefix = targetMsg?.intakeCard?.title ? `${targetMsg.intakeCard.title}: ` : '';
+    const summaryText = prefix + answers.map((a) => `${a.header}: ${a.answer}`).join(' | ');
+    await sendMessage(summaryText, answers, updatedMsgs);
+  };
+
+  const handleIntakeSkip = async (msgId: string) => {
+    const updatedMsgs = messages.map((m) =>
+      m.id === msgId ? { ...m, intakeStatus: 'dismissed' as const } : m
+    );
+    setMessages(updatedMsgs);
+    const firstUserText = updatedMsgs.find((m) => m.role === 'user')?.text || '';
+    const hadImg = updatedMsgs.some((m) => Boolean(m.imagePreview));
+    await persistThreadState(updatedMsgs, historyRef.current, firstUserText, hadImg);
+  };
 
   useEffect(() => {
     if (!isPageMode && initialOpen) {
@@ -1808,8 +2114,20 @@ export default function AIChatWidget({
                             </div>
                           )}
 
+                          {msg.intakeCard && (
+                            <IntakeWizardCard
+                              card={msg.intakeCard}
+                              status={msg.intakeStatus}
+                              savedSummary={msg.intakeSummary}
+                              disabled={isLoading}
+                              onSubmit={(answers) => handleIntakeSubmit(msg.id, answers)}
+                              onSkip={() => handleIntakeSkip(msg.id)}
+                            />
+                          )}
+
                           {mIdx === messages.length - 1 &&
                             !isLoading &&
+                            !msg.intakeCard &&
                             msg.quickReplies &&
                             msg.quickReplies.length > 0 && (
                               <div
