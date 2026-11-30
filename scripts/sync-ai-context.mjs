@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { syncVisualIndex } from './index-catalog-visuals.mjs';
 
 const rootDir = process.cwd();
 const sourcePath = path.join(rootDir, 'dist', 'ai-context.json');
@@ -31,3 +32,9 @@ const discountedCount = Array.isArray(parsed?.products)
 console.log(
   `[sync-ai-context] Synced ${productCount} products (${discountedCount} discounted), ${serviceCount} services, ${offerCount} offers -> netlify/functions/generated/ai-context.json`
 );
+
+try {
+  await syncVisualIndex({ rootDir });
+} catch (err) {
+  console.warn('[sync-ai-context] Non-fatal visual index warning:', err?.message || err);
+}

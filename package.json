@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "astro dev",
     "curate": "node scripts/curate-api.mjs",
+    "index:visuals": "node scripts/index-catalog-visuals.mjs",
     "start": "astro dev",
     "build": "astro build && node scripts/sync-ai-context.mjs",
     "preview": "astro preview"

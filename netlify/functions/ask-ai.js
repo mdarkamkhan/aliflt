@@ -25,6 +25,18 @@ try {
     };
 }
 
+let bundledVisualIndex = null;
+try {
+    bundledVisualIndex = require('./generated/visual-index.json');
+} catch {
+    bundledVisualIndex = { version: 1, bySlug: {} };
+}
+
+const {
+    rankCatalogVisually,
+    encodeVectorToInt8Base64,
+} = require('./lib/visual-matcher');
+
 const STOP_WORDS = new Set([
     'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'can', 'do', 'for', 'from',
     'have', 'how', 'i', 'in', 'is', 'it', 'me', 'my', 'of', 'on', 'or', 'please',
@@ -342,7 +354,7 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
     const wantsFabricOnly =
         intakeMeta.wantsFabricOnly ||
         (/\b(kapda|kapde|fabric|cloth|material)\b/i.test(`${qLower} ${combinedHistory}`) &&
-        !/\b(lace|latkan|border|trim|piping|button)\b/i.test(qLower));
+            !/\b(lace|latkan|border|trim|piping|button)\b/i.test(qLower));
 
     let maxBudget = null;
     const budgetMatch =
@@ -699,6 +711,297 @@ function formatProductLine(p, eff, statusNote = '') {
     return `- ${p.title} | ${p.category} | ${priceText}${attrs ? ` | ${attrs}` : ''}${comboNote}${flagNote} | url: ${p.url} | card_id: ${p.slug}`;
 }
 
+/** Determine whether a photo+message asks for exact product match, complementary accessories, or stitching quote. */
+function classifyPhotoMessageIntent(message, history = []) {
+    const q = String(message || '').trim().toLowerCase();
+    const lastHist = Array.isArray(history)
+        ? history.slice(-4).map((h) => h?.parts?.[0]?.text || '').join(' ').toLowerCase()
+        : '';
+    const combined = `${q} ${lastHist}`.trim();
+
+    const asksExact = /\b(aisa\s*(?:hi|same|piece)?|same\s*(?:piece|design|suit|lace|fabric|latkan)?|yeh\s*wala|ye\s*wala|similar|milta\s*julta|is\s*trah\s*ka\s*(?:suit|kapda|fabric|lace|latkan|lehenga|set|dupatta))\b/i.test(q);
+    const asksPairing = /\b(is\s*ke\s*saath|iske\s*saath|is\s*par|ispe|is\s*saree|is\s*suit|is\s*lehenge?|iske\s*liye|matching|match\s*k[ae]r|pair|contrast|comb[io])\b/i.test(q);
+    const asksStitching = /\b(silai|silwa\w*|stitch\w*|tailor\w*|charge|rate|kitna\s*lag\w*|neck|sleeve|blouse\s*design|pattern\s*ban)\b/i.test(q);
+    const wantsProductPurchase = /\b(kapda|fabric|cloth|suit|saree|lace|latkan|dupatta|set|dikhao|chahiye|available|stock|price|meter)\b/i.test(q);
+
+    let mode = 'visual_exact_finder';
+    if (asksPairing && !asksExact) {
+        mode = 'visual_outfit_matcher';
+    } else if (asksStitching && !asksExact && !wantsProductPurchase) {
+        mode = 'visual_tailoring_quote';
+    } else if (asksStitching && /\b(banwana|silwana|stitch)\b/i.test(q) && !/\b(kapda|fabric|cloth|ready|set)\b/i.test(q)) {
+        mode = 'visual_tailoring_quote';
+    }
+
+    const targetRoles = [];
+    const addRole = (r) => {
+        if (!targetRoles.includes(r)) targetRoles.push(r);
+    };
+
+    if (/\b(lace|laces|border|kinari)\b/i.test(combined)) addRole('lace');
+    if (/\b(latkan|latkans|tassel|dori)\b/i.test(combined)) addRole('latkan');
+    if (/\b(dupatta|chunni|stole)\b/i.test(combined)) addRole('dupatta');
+    if (/\b(astar|aster|lining|inner)\b/i.test(combined)) addRole('lining');
+    if (/\b(blouse)\b/i.test(combined)) {
+        if (mode === 'visual_outfit_matcher') {
+            addRole('top-fabric');
+            addRole('banarasi');
+            addRole('lace');
+        } else if (!targetRoles.length) {
+            addRole('top-fabric');
+            addRole('banarasi');
+        }
+    }
+    if (/\b(suit|salwar|anarkali|sharara|gharara|coord|co-ord|kurti|lehenga)\b/i.test(q)) {
+        addRole('curated-set');
+        if (/\b(fabric|kapda|lehenga|banarasi|crush|fandy|net|tissue)\b/i.test(q)) {
+            addRole('bottom-fabric');
+            addRole('top-fabric');
+        }
+    }
+    if (/\b(banarasi|banarsi)\b/i.test(q)) addRole('banarasi');
+    if (/\b(kapda|fabric|cloth)\b/i.test(q) && targetRoles.length === 0) {
+        addRole('top-fabric');
+        addRole('bottom-fabric');
+        addRole('fabric');
+        addRole('banarasi');
+    }
+
+    return { mode, targetRoles };
+}
+
+/** Generate an optional 256-dim quantized query embedding only when visual-index vectors exist. */
+async function embedVisualQueryText(text, apiKey) {
+    if (!text || !apiKey) return '';
+    const hasIndexedVectors = bundledVisualIndex?.bySlug
+        ? Object.values(bundledVisualIndex.bySlug).some((v) => Boolean(v?.vecB64))
+        : false;
+    if (!hasIndexedVectors) return '';
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1600);
+    try {
+        const res = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key=${encodeURIComponent(apiKey)}`,
+            {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: controller.signal,
+                body: JSON.stringify({
+                    model: 'models/gemini-embedding-001',
+                    content: { parts: [{ text }] },
+                    outputDimensionality: 256
+                })
+            }
+        );
+        if (!res.ok) return '';
+        const data = await res.json();
+        const vals = data?.embedding?.values;
+        return Array.isArray(vals) && vals.length > 0 ? encodeVectorToInt8Base64(vals) : '';
+    } catch {
+        return '';
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * Pass 1: Extract structured visual attributes & intent from ONLY the customer's 1 uploaded photo.
+ * Never touches catalog images at runtime; falls back cleanly to client palette + keywords on timeout.
+ */
+async function extractCustomerPhotoQuery({ apiKey, message, history, image, clientContext }) {
+    const inferred = classifyPhotoMessageIntent(message, history);
+    const cleanBase64 = String(image?.data || '').replace(/^data:[^;]+;base64,/, '');
+    const clientPalette = clientContext?.imageMeta || {};
+
+    const fallbackProfile = {
+        fromVision: false,
+        mode: inferred.mode,
+        targetRoles: inferred.targetRoles,
+        clientSwatches: clientPalette.swatches || [],
+        clientTextureScore: clientPalette.textureScore,
+        observed: {
+            primary_object: inferred.targetRoles[0] || 'boutique-item',
+            color_tags: [],
+            hex_list: Array.isArray(clientPalette.swatches) ? clientPalette.swatches.map((s) => s.hex).filter(Boolean) : [],
+            finish: [],
+            motif: [],
+            edge_or_cut: '',
+            visual_summary: String(message || '').trim()
+        },
+        desiredPair: null
+    };
+
+    if (!cleanBase64 || !apiKey) return fallbackProfile;
+
+    const extractPrompt = [
+        'Inspect this ONE customer-uploaded boutique photo alongside their text message and return STRICT JSON only:',
+        '{',
+        '  "mode": "visual_exact_finder | visual_outfit_matcher | visual_tailoring_quote",',
+        '  "target_roles": ["choose 1-3 from: lace, latkan, top-fabric, bottom-fabric, banarasi, dupatta, curated-set, fabric, lining"],',
+        '  "observed": {',
+        '    "primary_object": "what item is shown e.g. 3pc-suit-set | lace-trim | fabric-yardage | lehenga | saree | blouse-design | latkan",',
+        '    "color_tags": ["exact shade 1", "metallic/work shade 2"],',
+        '    "hex_list": ["#hex1", "#hex2"],',
+        '    "finish": ["keywords from: zari, sequin, mirror, pearl, velvet, crush, banarasi, tissue, net, plain, gota, thread"],',
+        '    "motif": ["keywords from: floral, paisley, jaal, butti, geometric, scallop, arched, peacock, vine, plain"],',
+        '    "edge_or_cut": "one from: scallop-edge, straight-border, beaded-drop, tassel-cluster, anarkali-flared, straight-kurti, sharara, lehenga, unstitched-cut",',
+        '    "visual_summary": "18-word tailor-eye factual visual description (shade, motif, border edge, work type, cut)"',
+        '  },',
+        '  "desired_pair": {',
+        '    "only_fill_if_mode_is_visual_outfit_matcher": true,',
+        '    "target_color_tags": ["recommended matching/contrast shades for the saree/suit in photo"],',
+        '    "target_finish": ["complementary finish keywords"],',
+        '    "target_motif": ["complementary motif keywords"],',
+        '    "target_edge_or_cut": ["complementary edge/cut"],',
+        '    "summary": "short description of ideal matching fabric/lace/latkan pair"',
+        '  }',
+        '}',
+        `Customer Message: "${String(message || '').trim()}"`,
+        `Hinted Mode: ${inferred.mode}${inferred.targetRoles.length ? ` | Hinted Roles: ${inferred.targetRoles.join(', ')}` : ''}`
+    ].join('\n');
+
+    const models = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+    for (const model of models) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2800);
+        try {
+            const res = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: controller.signal,
+                    body: JSON.stringify({
+                        contents: [
+                            {
+                                role: 'user',
+                                parts: [
+                                    { text: extractPrompt },
+                                    { inline_data: { mime_type: image?.mimeType || 'image/jpeg', data: cleanBase64 } }
+                                ]
+                            }
+                        ],
+                        generationConfig: {
+                            temperature: 0.1,
+                            maxOutputTokens: 320,
+                            responseMimeType: 'application/json'
+                        }
+                    })
+                }
+            );
+            if (!res.ok) continue;
+            const data = await res.json();
+            const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            const parsed = JSON.parse(rawJson);
+
+            const resolvedMode = ['visual_exact_finder', 'visual_outfit_matcher', 'visual_tailoring_quote'].includes(parsed.mode)
+                ? parsed.mode
+                : inferred.mode;
+            const resolvedRoles = inferred.targetRoles.length > 0
+                ? inferred.targetRoles
+                : (Array.isArray(parsed.target_roles) ? parsed.target_roles.map((r) => String(r).toLowerCase().trim()).filter(Boolean) : []);
+
+            const obs = parsed.observed || {};
+            const dp = parsed.desired_pair || {};
+            const queryTextForVec = resolvedMode === 'visual_outfit_matcher' && dp.summary
+                ? `Role: ${resolvedRoles.join(', ')} | ${dp.summary} | Colours: ${(dp.target_color_tags || []).join(', ')} | Finish: ${(dp.target_finish || []).join(', ')}`
+                : `Role: ${resolvedRoles.join(', ')} | Colours: ${(obs.color_tags || []).join(', ')} | Finish: ${(obs.finish || []).join(', ')} | Motif: ${(obs.motif || []).join(', ')} | Edge: ${obs.edge_or_cut || ''} | ${obs.visual_summary || ''}`;
+
+            const queryVecB64 = await embedVisualQueryText(queryTextForVec, apiKey);
+
+            return {
+                fromVision: true,
+                mode: resolvedMode,
+                targetRoles: resolvedRoles,
+                clientSwatches: clientPalette.swatches || [],
+                clientTextureScore: clientPalette.textureScore,
+                observed: {
+                    primary_object: String(obs.primary_object || '').trim(),
+                    color_tags: Array.isArray(obs.color_tags) ? obs.color_tags.map(String) : [],
+                    hex_list: Array.isArray(obs.hex_list) ? obs.hex_list.map(String) : [],
+                    finish: Array.isArray(obs.finish) ? obs.finish.map(String) : [],
+                    motif: Array.isArray(obs.motif) ? obs.motif.map(String) : [],
+                    edge_or_cut: String(obs.edge_or_cut || '').trim(),
+                    visual_summary: String(obs.visual_summary || '').trim(),
+                    queryVecB64: resolvedMode === 'visual_outfit_matcher' ? '' : queryVecB64
+                },
+                desiredPair: resolvedMode === 'visual_outfit_matcher'
+                    ? {
+                        target_color_tags: Array.isArray(dp.target_color_tags) ? dp.target_color_tags.map(String) : [],
+                        target_hex_list: Array.isArray(dp.target_hex_list) ? dp.target_hex_list.map(String) : [],
+                        target_finish: Array.isArray(dp.target_finish) ? dp.target_finish.map(String) : [],
+                        target_motif: Array.isArray(dp.target_motif) ? dp.target_motif.map(String) : [],
+                        target_edge_or_cut: Array.isArray(dp.target_edge_or_cut) ? dp.target_edge_or_cut.map(String) : [],
+                        summary: String(dp.summary || '').trim(),
+                        queryVecB64
+                    }
+                    : null
+            };
+        } catch {
+            // Try fallback vision model
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    return fallbackProfile;
+}
+
+/** Run full-catalog visual ranking (Pass 2) and construct deterministic card match badges + brief lines. */
+function runVisualCatalogSearch(products, visualQueryProfile, todayIST) {
+    if (!visualQueryProfile) return null;
+
+    const visualIndexBySlug = bundledVisualIndex?.bySlug || {};
+    const searchOut = rankCatalogVisually({
+        products,
+        visualIndexBySlug,
+        queryProfile: visualQueryProfile,
+        getEffectivePricing,
+        todayIST
+    });
+
+    const topVisualEntries = (searchOut.candidates || []).slice(0, 12).map((c) => ({
+        product: c.product,
+        eff: c.eff,
+        score: c.matchScore,
+        isRejected: false,
+        itemRole: c.product.role || inferCatalogRoleFromProduct(c.product),
+        matchScore: c.matchScore,
+        tier: c.tier,
+        label: c.label,
+        whyMatches: c.whyMatches,
+        whyDiffers: c.whyDiffers
+    }));
+
+    const visualMatchesMap = {};
+    for (const entry of topVisualEntries) {
+        const slug = String(entry.product.slug || '');
+        if (!slug) continue;
+        const note = entry.tier === 'similar' && entry.whyDiffers
+            ? entry.whyDiffers
+            : entry.whyMatches;
+        visualMatchesMap[slug] = {
+            tier: entry.tier,
+            label: entry.label,
+            score: entry.matchScore,
+            note: note ? String(note).slice(0, 72) : ''
+        };
+    }
+
+    return {
+        mode: visualQueryProfile.mode,
+        overallTier: searchOut.overallTier,
+        topScore: searchOut.topScore,
+        needsVisualTieBreak: searchOut.needsVisualTieBreak,
+        observedSummary: visualQueryProfile.observed?.visual_summary || '',
+        observedColors: visualQueryProfile.observed?.color_tags || [],
+        pairSummary: visualQueryProfile.desiredPair?.summary || '',
+        topVisualEntries,
+        visualMatchesMap
+    };
+}
+
 function buildIntakeCardForTurn({
     message,
     signals,
@@ -757,11 +1060,11 @@ function buildIntakeCardForTurn({
 
     const goal =
         /\b(blouse)\b/i.test(q) ? 'blouse' :
-        /\b(lehenga|lehnga|ghagra|chaniya)\b/i.test(q) ? 'lehenga' :
-        /\b(suit|suits|salwar|anarkali|sharara|gharara|coord|co-ord|kurti)\b/i.test(q) ? 'suit' :
-        /\b(lace|latkan|saree)\b/i.test(q) ? 'saree-finishing' :
-        /\b(fabric|kapda|kapde)\b/i.test(q) ? 'fabric' :
-        (outfitGoal !== 'unknown' ? outfitGoal : 'general');
+            /\b(lehenga|lehnga|ghagra|chaniya)\b/i.test(q) ? 'lehenga' :
+                /\b(suit|suits|salwar|anarkali|sharara|gharara|coord|co-ord|kurti)\b/i.test(q) ? 'suit' :
+                    /\b(lace|latkan|saree)\b/i.test(q) ? 'saree-finishing' :
+                        /\b(fabric|kapda|kapde)\b/i.test(q) ? 'fabric' :
+                            (outfitGoal !== 'unknown' ? outfitGoal : 'general');
 
     const questions = [];
 
@@ -1028,7 +1331,8 @@ function analyzeSalesContext({
     locCtx,
     hasImage,
     wantsHistory,
-    wantsPolicy
+    wantsPolicy,
+    visualSearch = null
 }) {
     const q = String(message || '').toLowerCase();
     const userTurns = Array.isArray(history)
@@ -1233,6 +1537,30 @@ function analyzeSalesContext({
     } else if (isIndecisive) {
         archetype = 'stylist-recommendation';
         strategyDirective = 'TAKE A CONFIDENT STAND: Pick ONE clearest winner and explain *why* (Crush Silk festive shimmer vs Fandy Silk soft fall, or colour harmony). Ask 1 quick preference confirmation.';
+    } else if (hasImage && visualSearch) {
+        if (visualSearch.mode === 'visual_tailoring_quote') {
+            archetype = 'photo-tailoring-quote';
+            strategyDirective = `PHOTO TAILORING CONSULTATION: Describe tailoring construct clearly from visual details (${visualSearch.observedSummary || 'uploaded cut/pattern'}). Confirm alif. custom-stitches this style at ₹120-₹1,200 depending on lining/pad/work, highlight 24-48h urgent option (₹0 extra) + WhatsApp/purane kapde measurement, emit [SHOW_ITEMS] for relevant tailoring service, and offer base fabric options ONLY if needed. Invite [BOOK_WHATSAPP].`;
+            trustHook = '24h urgent slot at ₹0 extra charge | 7-day free fitting adjustment | /works/ portfolio';
+        } else if (visualSearch.overallTier === 'OUTFIT_MATCH_FOUND') {
+            archetype = 'photo-outfit-matching';
+            strategyDirective = `VISUAL OUTFIT MATCHING: Customer uploaded an outfit photo and asked for matching accessories/blouse/lace/latkan. Show ONLY top matching picks below via [SHOW_ITEMS], explain briefly how shade & work harmonize with their photo (${visualSearch.pairSummary || visualSearch.observedSummary || 'matching tones'}), and ask ONE quick preference focus (shade/width/cut).`;
+            trustHook = 'See finished work on /works/ | Custom dyeing & fitting available';
+        } else if (visualSearch.overallTier === 'EXACT_CLOSEST') {
+            archetype = 'photo-exact-closest';
+            strategyDirective = `HIGH-CONFIDENCE VISUAL MATCH (${visualSearch.topScore}%): Share the top closest catalog match(es) confidently via [SHOW_ITEMS]. State crisply why each matches their photo (same shade, work, or motif from visual match notes). Ask 1 helpful sizing/cut/lining confirmation.`;
+            trustHook = 'Exact catalog match | 7-day free fitting adjustment';
+        } else if (visualSearch.overallTier === 'SIMILAR_STYLE') {
+            archetype = 'photo-similar-honest';
+            strategyDirective = `SIMILAR VISUAL STYLE (${visualSearch.topScore}% — STRICT HONESTY REQUIRED): NEVER say "yeh bilkul same hai" or "exact yahi piece hai". Tell customer clearly: "Exact same design abhi catalog me nahi mila, par look aur colour me yeh sabse kareeb hain." For each bullet, note 1 honest difference (e.g. motif/finish difference from Diff note). Emit [SHOW_ITEMS] for top 2-3 closest picks + offer custom boutique build if they want exact look.`;
+            trustHook = 'Honest visual matching | Custom fabric + lace craft option available';
+        } else {
+            archetype = 'photo-custom-fallback';
+            askMode = 'ASK_NONE';
+            cardMode = 'NO_CARDS';
+            strategyDirective = `OUT-OF-CATALOG HONEST RECOVERY (< 60% match): Strictly FORBID pretending any catalog card is an exact match. Tell customer clearly: "Yeh exact piece abhi website catalog me listed nahi hai." Offer 2 realistic alternatives: (a) custom stitched order from base fabric + matching lace, OR (b) WhatsApp shop-stock check via [BOOK_WHATSAPP: {"type":"inquiry","title":"Photo Design Custom Check","notes":"Customer photo design not ready in catalog; share fabric/tailoring availability & rate"}]. Only emit [SHOW_ITEMS] if clearly labelled as an alternative base option.`;
+            trustHook = 'Custom boutique tailoring from photo references | WhatsApp 7250740009';
+        }
     } else if (hasImage || (outfitGoal === 'lehenga' && styleVibe === 'unknown')) {
         archetype = 'photo-vision-discovery';
         strategyDirective = `PHOTO / LEHENGA CONSULTATION: Acknowledge visual details nicely. Contrast Ready 4-piece Curated Set shortcut vs Loose Fabric Custom Build. Ask ONE focus question (${photoUploadedEarlier && signals.requestedRole ? 'choli length (1m) vs long kurti top (2m)' : 'ready budget set pasand aayega ya loose heavy flare custom karwana hai?'}).`;
@@ -1288,7 +1616,7 @@ function analyzeSalesContext({
     return { bagEntries, salesBriefText: lines.join('\n'), intakeCard };
 }
 
-function formatDynamicContext(ctxData, message, history, clientContext, todayIST, hasImage = false) {
+function formatDynamicContext(ctxData, message, history, clientContext, todayIST, hasImage = false, visualQueryProfile = null) {
     const products = Array.isArray(ctxData.products) ? ctxData.products : [];
     const services = Array.isArray(ctxData.services) ? ctxData.services : [];
     const offers = Array.isArray(ctxData.offers) ? ctxData.offers : [];
@@ -1304,8 +1632,15 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
     const wantsHistory = /\b(history|legacy|gk store|kahan|started|old|rajender|kab|established|2000|2008)\b/i.test(qLower);
     const wantsPolicy = /\b(upi|paytm|gpay|phonepe|cash|advance|trial|alteration|return|refund|policy|urgent|delivery|time|kab tak)\b/i.test(qLower);
 
+    const visualSearch = hasImage && visualQueryProfile
+        ? runVisualCatalogSearch(products, visualQueryProfile, todayIST)
+        : null;
+
     // Select up to 16 genuinely diverse products across styles, colours, and fabrics
-    const topMatched = selectDiverseCandidates(ranked, signals, 16);
+    let topMatched = selectDiverseCandidates(ranked, signals, 16);
+    if (visualSearch && Array.isArray(visualSearch.topVisualEntries) && visualSearch.topVisualEntries.length > 0) {
+        topMatched = visualSearch.topVisualEntries;
+    }
 
     const activeDiscounts = ranked
         .filter((entry) => entry.eff.activeOfferPrice !== null && !entry.isRejected)
@@ -1322,7 +1657,8 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
         locCtx,
         hasImage,
         wantsHistory,
-        wantsPolicy
+        wantsPolicy,
+        visualSearch
     });
 
     const lines = [];
@@ -1360,6 +1696,17 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
 
     lines.push(salesMeta.salesBriefText);
 
+    if (visualSearch) {
+        lines.push('\n=== VISUAL PHOTO FINDER ANALYSIS (FULL-CATALOG MATCH) ===');
+        lines.push(`Photo Mode: ${visualSearch.mode} | Overall Match Tier: ${visualSearch.overallTier} | Top Visual Score: ${visualSearch.topScore}/100`);
+        if (visualSearch.observedSummary) {
+            lines.push(`Observed in Customer Photo: ${visualSearch.observedSummary}${visualSearch.observedColors?.length ? ` (Shades: ${visualSearch.observedColors.join(', ')})` : ''}`);
+        }
+        if (visualSearch.pairSummary) {
+            lines.push(`Ideal Pairing Target: ${visualSearch.pairSummary}`);
+        }
+    }
+
     const shortlistedSet = signals.shortlistedSlugs;
     const topMatchedSlugs = new Set(topMatched.map((m) => String(m.product.slug || '').toLowerCase()));
 
@@ -1371,7 +1718,11 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
     lines.push('\n--- TOP MATCHING PRODUCTS FOR CURRENT QUERY ---');
     for (const entry of topMatched) {
         const isAlreadyShown = shortlistedSet.has(String(entry.product.slug || '').toLowerCase());
-        lines.push(formatProductLine(entry.product, entry.eff, isAlreadyShown ? 'already shown earlier' : ''));
+        const visualTag = Number.isFinite(entry.matchScore)
+            ? `Visual ${entry.matchScore}% (${entry.label}: ${entry.whyMatches}${entry.whyDiffers ? ` | Diff: ${entry.whyDiffers}` : ''})`
+            : '';
+        const combinedStatus = [visualTag, isAlreadyShown ? 'already shown earlier' : ''].filter(Boolean).join(' ; ');
+        lines.push(formatProductLine(entry.product, entry.eff, combinedStatus));
     }
 
     if (extraShortlisted.length > 0) {
@@ -1401,7 +1752,13 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
         lines.push(`- ${s.title}: ${startText}${includeDesc && s.description ? ` | ${s.description.slice(0, 140)}` : ''} | url: ${s.url} | card_id: ${s.slug}`);
     }
 
-    return { contextText: lines.join('\n'), wantsHistory, wantsPolicy, intakeCard: salesMeta.intakeCard || null };
+    return {
+        contextText: lines.join('\n'),
+        wantsHistory,
+        wantsPolicy,
+        intakeCard: salesMeta.intakeCard || null,
+        visualMatches: visualSearch?.visualMatchesMap || null
+    };
 }
 
 function selectCompactKnowledge(knowledgeText, wantsHistory, wantsPolicy) {
@@ -1505,7 +1862,7 @@ Never emit [QUICK_REPLIES] when frustrated/closing/ASK_NONE or simple factual re
    - Refer to products ONLY by short clickable link, never internal codes.
 2. [SHOW_ITEMS: card_id1, card_id2, ...]: Pick 1 to 4 BEST matching card_id values from TOP MATCHING PRODUCTS FOR CURRENT QUERY and emit ONE tag at the end:
    - CATALOG VARIETY RULE: Do NOT repeat the same 2-3 products across every query. Actively show varied fabrics, styles, colours, and price points from the 16 diverse TOP MATCHING PRODUCTS below! When customer says "aur dikhao" / "more options", show completely fresh items NOT marked 'already shown earlier'.
-   - REQUIRED WHEN SHOWING OPTIONS: Whenever you introduce/recommend specific product options by blue link OR customer asks "dikhao" / "dusri dikhao" OR selects an add-on like astar whose card hasn't appeared yet, YOU MUST emit [SHOW_ITEMS: ...] so the visual cards render immediately!
+   - HARD RULE — BLUE LINK ALWAYS NEEDS SHOW_ITEMS: Every time you write a product markdown link [Name](/products/...) or [Service](/services/...) in your reply text, you MUST ALSO emit [SHOW_ITEMS: card_id1, card_id2, ...] in the SAME reply so the image cards appear. A link without [SHOW_ITEMS] is a broken experience — the customer sees only a text link with no photo, price, or Add-to-Bag button. DO NOT recommend products by link alone.
    - NEVER REPEAT ON CUT/TAILOR Q&A OR REJECTIONS: Check 'Card Mode:' in SALES BRIEF. If Card Mode is SHOW_TWO_TEASERS (interactive guide card below), pick **exactly 2** varied teaser card_ids in [SHOW_ITEMS] and keep text to 1-2 short lines without listing the questions in text or emitting [QUICK_REPLIES]. If Card Mode is NO_CARDS or NO_REPEAT_SHOWN_CARDS, omit [SHOW_ITEMS] for items marked 'already shown earlier'. Never re-show rejected items when customer asked for "dusri".
    - EXACT COMPONENT ROLE MATCHING: When asked for a blouse/top fabric, lining, lace, or latkan, return ONLY matching [Role: ...] items. Never recommend bottom fabric for a blouse, and never mix rejected shades.
 3. SHOPPING BAG TAGS — STRICT HONESTY ([REMOVE_FROM_BAG] & [ADD_TO_BAG]):
@@ -1525,8 +1882,13 @@ Never emit [QUICK_REPLIES] when frustrated/closing/ASK_NONE or simple factual re
 When customer confirms an order ("ise confirm krte h", "final book karo"), requests urgent/custom stitching, or needs offline shop stock check (inquiry), append ONE tag at the end before [QUICK_REPLIES]:
 [BOOK_WHATSAPP: {"type":"tailoring","title":"Lehenga Fabric & Stitching Summary","items":["crush-bottom-fabric-03","crush-silk-dupatta-05","lehenga"],"notes":"Bottom 3m (₹870) + Dupatta 2.25m (₹517.50) = ₹1,387.50 | Check urgent stitching slot & WhatsApp/old-garment measurements"}]
 
-=== IMAGE / OUTFIT PHOTO MATCHING ===
-Inspect dominant shade, texture, and work (zari, sequin, mirror, cutwork, velvet). Recommend matching laces, latkans, linings, fabrics, sets, or stitching from inventory and include [SHOW_ITEMS: ...].
+=== IMAGE / OUTFIT PHOTO MATCHING & HONESTY GUARDRAIL ===
+Read 'VISUAL PHOTO FINDER ANALYSIS' and calibrated Match Tier first:
+- NEVER pretend a 'Similar Style' (< 85%) or unrelated piece is an exact match!
+- Tier EXACT_CLOSEST (>= 85): Recommend top match confidently via [SHOW_ITEMS: ...] and state what visual traits match (shade, work, motif).
+- Tier SIMILAR_STYLE (60-84): State clearly "Exact same design abhi catalog me nahi mila, par look aur colour me yeh sabse kareeb hain" + state 1 concise difference note per pick via [SHOW_ITEMS: ...].
+- Tier NO_CLOSE_MATCH (< 60): State clearly item isn't ready in catalog and invite custom fabric+lace combo OR [BOOK_WHATSAPP: {"type":"inquiry",...}].
+- Tier OUTFIT_MATCH_FOUND: Recommend complementary matching items for the customer's uploaded saree/suit via [SHOW_ITEMS: ...].
 
 === NATURAL PROGRESSIVE LOCATION DISCLOSURE RULES (CRITICAL) ===
 Never dump all landmarks at once when asked location/address:
@@ -1616,6 +1978,29 @@ async function callGeminiWithTimeout(modelName, apiKey, payload, timeoutMs) {
     }
 }
 
+// Post-process: if the model wrote markdown product links but forgot [SHOW_ITEMS:], auto-inject it.
+// Extracts up to 4 unique slugs from /products/{slug}/ or /services/{slug}/ href patterns.
+// Skips injection when reply already has [SHOW_ITEMS:] or [SHOW_CATALOG:] or is in NO_CARDS mode
+// (detected by absence of any /products/ or /services/ link).
+function autoInjectShowItems(reply) {
+    if (!reply) return reply;
+    if (/\[SHOW_ITEMS:/i.test(reply) || /\[SHOW_CATALOG/i.test(reply)) return reply;
+
+    // Match markdown links pointing to product or service pages
+    const hrefRe = /\[[^\]]+\]\(\/(products|services)\/([a-z0-9][a-z0-9-]*)\/?[^)]*\)/gi;
+    const slugs = [];
+    let m;
+    while ((m = hrefRe.exec(reply)) !== null) {
+        const slug = m[2];
+        if (!slugs.includes(slug)) slugs.push(slug);
+        if (slugs.length >= 4) break;
+    }
+    if (slugs.length === 0) return reply;
+
+    // Append tag after the last sentence so it appears at the end of the reply
+    return reply.trimEnd() + '\n[SHOW_ITEMS: ' + slugs.join(', ') + ']';
+}
+
 exports.handler = async (event) => {
     const corsHeaders = {
         'Access-Control-Allow-Origin': '*',
@@ -1643,13 +2028,35 @@ exports.handler = async (event) => {
 
         const todayIST = getTodayIST();
         const hasImage = Boolean(image && typeof image.data === 'string' && image.data.length > 0);
-        const { contextText, wantsHistory, wantsPolicy, intakeCard } = formatDynamicContext(
+        const enrichedClientContext = hasImage && (image?.swatches || image?.textureScore !== undefined)
+            ? {
+                ...(context || {}),
+                imageMeta: {
+                    ...(context?.imageMeta || {}),
+                    swatches: image.swatches || context?.imageMeta?.swatches || [],
+                    textureScore: image.textureScore ?? context?.imageMeta?.textureScore
+                }
+            }
+            : context;
+
+        const visualQueryProfile = hasImage
+            ? await extractCustomerPhotoQuery({
+                apiKey,
+                message,
+                history,
+                image,
+                clientContext: enrichedClientContext
+            })
+            : null;
+
+        const { contextText, wantsHistory, wantsPolicy, intakeCard, visualMatches } = formatDynamicContext(
             bundledAiContext,
             message,
             history,
-            context,
+            enrichedClientContext,
             todayIST,
-            hasImage
+            hasImage,
+            visualQueryProfile
         );
         const compactKnowledge = selectCompactKnowledge(
             bundledAiContext.knowledge,
@@ -1667,7 +2074,12 @@ exports.handler = async (event) => {
             userParts.push({ text: 'Please inspect this outfit/design photo and suggest matching laces, latkans, fabrics, or tailoring options from alif.' });
         }
 
-        if (image && typeof image.data === 'string' && image.data.length > 0) {
+        // Skip re-attaching image bytes in final composer turn when vision DNA succeeded and stitch placement isn't required
+        const shouldAttachImageToComposer =
+            hasImage &&
+            (!visualQueryProfile?.fromVision || visualQueryProfile.mode === 'visual_tailoring_quote');
+
+        if (shouldAttachImageToComposer && image && typeof image.data === 'string' && image.data.length > 0) {
             const cleanBase64 = image.data.replace(/^data:[^;]+;base64,/, '');
             userParts.push({
                 inline_data: {
@@ -1739,12 +2151,16 @@ exports.handler = async (event) => {
             };
         }
 
+        // Deterministic fallback: if model wrote prose product links but forgot [SHOW_ITEMS:], inject it now.
+        reply = autoInjectShowItems(reply);
+
         return {
             statusCode: 200,
             headers: corsHeaders,
             body: JSON.stringify({
                 reply,
                 intakeCard: intakeCard || undefined,
+                visualMatches: visualMatches || undefined,
                 meta: {
                     model: usedModel,
                     catalogUpdatedAt: bundledAiContext.generatedAt || null,

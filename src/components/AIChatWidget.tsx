@@ -82,12 +82,20 @@ interface IntakeAnswerPayload {
   answer: string;
 }
 
+interface VisualMatchInfo {
+  tier: 'closest' | 'similar' | 'pairing' | 'custom';
+  label: string;
+  score?: number;
+  note?: string;
+}
+
 interface Message {
   id: string;
   role: 'ai' | 'user';
   text: string;
   imagePreview?: string;
   catalog?: CatalogItem[];
+  visualMatches?: Record<string, VisualMatchInfo>;
   addedItems?: string[];
   removedItems?: string[];
   quickReplies?: string[];
@@ -116,11 +124,27 @@ interface StoredThread {
   shortlistedCodes?: string[];
 }
 
+interface AttachedSwatch {
+  r: number;
+  g: number;
+  b: number;
+  hex: string;
+  weight: number;
+}
+
 interface AttachedImage {
   mimeType: string;
   data: string;
   previewUrl: string;
+  swatches?: AttachedSwatch[];
+  textureScore?: number;
 }
+
+const PHOTO_INTENT_CHIPS = [
+  'Bilkul aisa / similar piece chahiye',
+  'Iske saath matching blouse / lace dikhao',
+  'Aisa stitch karwana hai (rate batao)',
+];
 
 const PROMPT_SUGGESTIONS = [
   {
@@ -1325,7 +1349,8 @@ export default function AIChatWidget({
   ) => {
     const text = rawText.trim();
     const attached = pendingImage;
-    if ((!text && !attached) || isLoading) return;
+    // Block blind photo-only sends to save model cost and ensure clear shopping vs matching intent
+    if (!text || (attached && text.length < 2) || isLoading) return;
 
     setShowQuickDrawer(false);
     setShowPlusMenu(false);
@@ -1387,7 +1412,14 @@ export default function AIChatWidget({
         body: JSON.stringify({
           message: text,
           history: nextHistory,
-          image: attached ? { mimeType: attached.mimeType, data: attached.data } : null,
+          image: attached
+            ? {
+                mimeType: attached.mimeType,
+                data: attached.data,
+                ...(attached.swatches ? { swatches: attached.swatches } : {}),
+                ...(attached.textureScore !== undefined ? { textureScore: attached.textureScore } : {}),
+              }
+            : null,
           context: clientContext,
         }),
       });
@@ -1451,12 +1483,18 @@ export default function AIChatWidget({
             ? data.intakeCard
             : undefined;
 
+        const serverVisualMatches =
+          data.visualMatches && typeof data.visualMatches === 'object'
+            ? (data.visualMatches as Record<string, VisualMatchInfo>)
+            : undefined;
+
         const aiMsgId = 'ai-' + Date.now();
         const aiMsg: Message = {
           id: aiMsgId,
           role: 'ai',
           text: cleanText,
           catalog: matchedItems,
+          visualMatches: serverVisualMatches,
           addedItems: autoAddedNames.length > 0 ? autoAddedNames : undefined,
           removedItems: removedNames.length > 0 ? removedNames : undefined,
           quickReplies: serverIntakeCard ? undefined : quickReplies,
@@ -1589,7 +1627,8 @@ export default function AIChatWidget({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (input.trim().length >= 1 || pendingImage) {
+    const minLen = pendingImage ? 2 : 1;
+    if (input.trim().length >= minLen) {
       sendMessage(input);
     }
   };
@@ -1690,7 +1729,7 @@ export default function AIChatWidget({
   };
 
   const groupedThreads = useMemo(() => groupThreadsByDate(threads), [threads]);
-  const isSendActive = input.trim().length >= 1 || pendingImage !== null;
+  const isSendActive = input.trim().length >= (pendingImage ? 2 : 1);
   const isEmptyWelcome = messages.length === 0 && !isLoading;
 
   if (isHiddenOnChatRoute && !isPageMode) {
@@ -2025,6 +2064,10 @@ export default function AIChatWidget({
                                   item.subtitle ||
                                   [item.colour, item.fabric].filter(Boolean).join(' • ') ||
                                   item.category;
+                                const itemSlug =
+                                  item.id ||
+                                  (item.url ? item.url.replace(/^\/?(products|services)\//, '').replace(/\/$/, '') : '');
+                                const visualBadge = msg.visualMatches?.[itemSlug];
                                 return (
                                   <div key={cIdx} className="chat-catalog-item">
                                     <a
@@ -2047,9 +2090,19 @@ export default function AIChatWidget({
                                         />
                                       </div>
                                       <div className="chat-catalog-info">
+                                        {visualBadge?.label && (
+                                          <span className={`chat-visual-badge tier-${visualBadge.tier}`}>
+                                            {visualBadge.label}
+                                          </span>
+                                        )}
                                         <span className="chat-catalog-title">{item.title}</span>
                                         {variantLabel && (
                                           <span className="chat-catalog-variant">{variantLabel}</span>
+                                        )}
+                                        {visualBadge?.note && (
+                                          <span className="chat-visual-note" title={visualBadge.note}>
+                                            {visualBadge.note}
+                                          </span>
                                         )}
                                         <div className="chat-catalog-price-row">
                                           <span className="chat-catalog-price">
@@ -2217,17 +2270,38 @@ export default function AIChatWidget({
           {/* ChatGPT-Style Floating Rounded Composer */}
           <form id="chat-input-area" onSubmit={handleSubmit}>
             {pendingImage && (
-              <div className="gpt-composer-attachment">
-                <img src={pendingImage.previewUrl} alt="Selected outfit" />
-                <span>Photo attached — ask what matches</span>
-                <button
-                  type="button"
-                  onClick={() => setPendingImage(null)}
-                  aria-label="Remove attached photo"
-                >
-                  Remove
-                </button>
-              </div>
+              <>
+                <div className={`gpt-composer-attachment ${input.trim().length < 2 ? 'needs-text' : ''}`}>
+                  <img src={pendingImage.previewUrl} alt="Selected outfit" />
+                  <span>
+                    {input.trim().length < 2
+                      ? 'Photo ready — batayein kya chahiye (same piece ya matching?)'
+                      : 'Photo + message ready'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPendingImage(null)}
+                    aria-label="Remove attached photo"
+                  >
+                    Remove
+                  </button>
+                </div>
+                {input.trim().length === 0 && (
+                  <div className="gpt-photo-intent-chips" aria-label="Quick photo options">
+                    {PHOTO_INTENT_CHIPS.map((chipText) => (
+                      <button
+                        key={chipText}
+                        type="button"
+                        className="gpt-photo-intent-chip"
+                        disabled={isLoading}
+                        onClick={() => sendMessage(chipText)}
+                      >
+                        {chipText}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
 
             {showPlusMenu && (
@@ -2269,7 +2343,13 @@ export default function AIChatWidget({
                 type="text"
                 id="chat-input"
                 ref={inputRef}
-                placeholder={isListening ? 'Listening in Hinglish...' : 'Ask alif.ai'}
+                placeholder={
+                  isListening
+                    ? 'Listening in Hinglish...'
+                    : pendingImage
+                      ? 'Likhein kya chahiye (e.g. aisa suit / matching lace)...'
+                      : 'Ask alif.ai'
+                }
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 autoComplete="off"

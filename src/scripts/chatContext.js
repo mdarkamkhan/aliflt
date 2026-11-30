@@ -221,15 +221,106 @@ export function compressOutfitImage(file, maxDimension = 900, quality = 0.78) {
                 ctx.drawImage(img, 0, 0, width, height);
                 const dataUrl = canvas.toDataURL('image/jpeg', quality);
                 const base64 = dataUrl.split(',')[1] || '';
+                const visualMeta = extractQuickCanvasPalette(img);
 
                 resolve({
                     mimeType: 'image/jpeg',
                     data: base64,
-                    previewUrl: dataUrl
+                    previewUrl: dataUrl,
+                    swatches: visualMeta.swatches,
+                    textureScore: visualMeta.textureScore
                 });
             };
             img.src = String(reader.result || '');
         };
         reader.readAsDataURL(file);
     });
+}
+
+function extractQuickCanvasPalette(img, sampleSize = 48) {
+    try {
+        const sCanvas = document.createElement('canvas');
+        sCanvas.width = sampleSize;
+        sCanvas.height = sampleSize;
+        const sCtx = sCanvas.getContext('2d');
+        if (!sCtx) return { swatches: [], textureScore: 0 };
+
+        sCtx.drawImage(img, 0, 0, sampleSize, sampleSize);
+        const { data } = sCtx.getImageData(0, 0, sampleSize, sampleSize);
+        const bins = new Map();
+        let totalWeight = 0;
+        let gradSum = 0;
+        let gradCount = 0;
+        let centerNonWhite = 0;
+        let centerTotal = 0;
+
+        for (let y = 0; y < sampleSize; y++) {
+            for (let x = 0; x < sampleSize; x++) {
+                const i = (y * sampleSize + x) * 4;
+                const r = data[i];
+                const g = data[i + 1];
+                const b = data[i + 2];
+                const dx = x / (sampleSize - 1) - 0.5;
+                const dy = y / (sampleSize - 1) - 0.5;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                if (dist <= 0.36) {
+                    centerTotal++;
+                    if (!(r >= 242 && g >= 242 && b >= 242)) centerNonWhite++;
+                }
+                if (x + 1 < sampleSize) {
+                    const l1 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    const l2 = 0.2126 * data[i + 4] + 0.7152 * data[i + 5] + 0.0722 * data[i + 6];
+                    gradSum += Math.abs(l1 - l2);
+                    gradCount++;
+                }
+            }
+        }
+
+        const ignoreWhite = centerTotal > 0 && (centerNonWhite / centerTotal) >= 0.28;
+        for (let y = 0; y < sampleSize; y++) {
+            for (let x = 0; x < sampleSize; x++) {
+                const i = (y * sampleSize + x) * 4;
+                const r = data[i];
+                const g = data[i + 1];
+                const b = data[i + 2];
+                if (ignoreWhite && r >= 242 && g >= 242 && b >= 242) continue;
+                const dx = x / (sampleSize - 1) - 0.5;
+                const dy = y / (sampleSize - 1) - 0.5;
+                const w = Math.sqrt(dx * dx + dy * dy) <= 0.34 ? 1.5 : 0.6;
+                const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+                let bucket = bins.get(key);
+                if (!bucket) {
+                    bucket = { w: 0, rs: 0, gs: 0, bs: 0 };
+                    bins.set(key, bucket);
+                }
+                bucket.w += w;
+                bucket.rs += r * w;
+                bucket.gs += g * w;
+                bucket.bs += b * w;
+                totalWeight += w;
+            }
+        }
+
+        const toHex = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+        const swatches = Array.from(bins.values())
+            .sort((a, b) => b.w - a.w)
+            .slice(0, 3)
+            .map((bkt) => {
+                const r = Math.round(bkt.rs / bkt.w);
+                const g = Math.round(bkt.gs / bkt.w);
+                const b = Math.round(bkt.bs / bkt.w);
+                return {
+                    r,
+                    g,
+                    b,
+                    hex: `#${toHex(r)}${toHex(g)}${toHex(b)}`,
+                    weight: totalWeight > 0 ? Math.round((bkt.w / totalWeight) * 1000) / 1000 : 0.33
+                };
+            });
+
+        const textureScore = gradCount > 0 ? Math.min(100, Math.round(((gradSum / gradCount) / 45) * 100)) : 0;
+        return { swatches, textureScore };
+    } catch {
+        return { swatches: [], textureScore: 0 };
+    }
 }
