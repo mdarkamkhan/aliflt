@@ -882,7 +882,7 @@ export default function AIChatWidget({
     }
     const clientContext = {
       ...baseContext,
-      shortlistedSlugs: shortlistedSlugs.slice(-10),
+      shortlistedSlugs: shortlistedSlugs.slice(-24),
     };
 
     try {

@@ -89,25 +89,27 @@ function inferCatalogRole(
   const c = category.toLowerCase();
   const i = idealFor.toLowerCase();
 
-  if (c.includes('curated') || c.includes('reel outfit') || c.includes('dress set') || s.startsWith('curated-set-')) {
+  if (c.includes('curated') || c.includes('reel') || c.includes('dress set') || s.startsWith('curated-set-')) {
     return 'curated-set';
   }
   if (c === 'dupatta' || t.includes('dupatta')) return 'dupatta';
   if (c === 'lace' || t.includes('lace')) return 'lace';
   if (c === 'latkan' || t.includes('latkan')) return 'latkan';
-  if (s.includes('lining') || s.includes('astar') || s.includes('bakram') || t.includes('lining') || t.includes('interfacing') || c === 'tailoring matrial') {
-    return 'lining';
-  }
   if (s.includes('bottom-fabric') || t.includes('bottom fabric')) return 'bottom-fabric';
   if (
     s.includes('top-fabric') ||
     t.includes('top fabric') ||
     t.includes('blouse piece') ||
     s.includes('blouse-piece') ||
-    (!t.includes('bottom') && /\b(blouses|kurtis|tops)\b/.test(i) && (c === 'fabric' || c === 'silk' || c === 'net' || t.includes('brocade') || t.includes('silk')))
+    (!t.includes('bottom') && /\b(blouses|kurtis|tops)\b/.test(i) && (c === 'fabric' || c === 'silk' || c === 'net' || c === 'banarasi' || c === 'tissue silk' || c === 'plain fabric' || t.includes('brocade') || t.includes('silk')))
   ) {
     return 'top-fabric';
   }
+  if (s.includes('saree-fall') || t.includes('saree fall')) return 'saree-accessory';
+  if (s.includes('lining') || s.includes('astar') || s.includes('bakram') || t.includes('lining') || t.includes('interfacing')) {
+    return 'lining';
+  }
+  if (c.includes('tailoring')) return 'sewing-notion';
   return 'fabric';
 }
 

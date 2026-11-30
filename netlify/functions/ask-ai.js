@@ -53,13 +53,21 @@ const SYNONYM_MAP = {
     discount: ['offer', 'curated', 'set'],
     sale: ['discount', 'offer'],
     deal: ['discount', 'offer', 'curated'],
-    kapda: ['fabric', 'silk', 'crepe', 'net', 'velvet', 'satin', 'lining', 'aster'],
+    kapda: ['fabric', 'banarasi', 'tissue', 'net', 'crush', 'fandy', 'georgette', 'jorget', 'crepe', 'satin', 'rayon', 'silk', 'lining'],
+    fabric: ['fabric', 'banarasi', 'tissue', 'net', 'crush', 'fandy', 'georgette', 'jorget', 'satin', 'rayon', 'velvet'],
+    partywear: ['sequin', 'zari', 'mirror', 'banarasi', 'tissue', 'crush', 'fandy', 'net', 'heavy', 'curated', 'ree'],
+    party: ['sequin', 'zari', 'mirror', 'banarasi', 'tissue', 'crush', 'fandy', 'net', 'heavy', 'curated'],
+    festive: ['sequin', 'zari', 'mirror', 'banarasi', 'tissue', 'crush', 'fandy', 'festive'],
+    georgette: ['georgette', 'jorget', 'crepe'],
     aster: ['lining', 'cotton', 'crepe'],
-    blouse: ['blouse', 'lace', 'latkan', 'padded', 'princess', 'bridal'],
+    blouse: ['blouse', 'piece', 'lace', 'latkan', 'padded', 'princess', 'bridal'],
     saree: ['saree', 'lace', 'blouse', 'fall', 'pico'],
     dupatta: ['dupatta', 'lace', 'latkan', 'cutwork', 'scallop'],
-    suit: ['suit', 'curated', 'salwar', 'anarkali', 'sharara', 'gharara', 'pakistani'],
-    lehenga: ['lehenga', 'ghagra', 'latkan', 'heavy', 'bridal', 'zari'],
+    suit: ['suit', 'curated', 'salwar', 'anarkali', 'sharara', 'gharara', 'kurti', 'coord', 'tunic'],
+    kurti: ['kurti', 'tunic', 'coord', 'co-ord', 'dress'],
+    lace: ['lace', 'border', 'arched', 'scallop', 'velvet', 'moti', 'pipe', 'kaudi', 'diamond', 'resham', 'pompom', 'saree', 'daman', 'blouse'],
+    latkan: ['latkan', 'tassel', 'gota', 'kaudi', 'pipe', 'silver', 'net', 'dori'],
+    lehenga: ['lehenga', 'ghagra', 'latkan', 'heavy', 'bridal', 'zari', 'banarasi', 'net', 'tissue', 'crush'],
     silai: ['stitching', 'tailoring', 'blouse', 'suit', 'kurti', 'lehenga']
 };
 
@@ -194,13 +202,15 @@ function inferRoleFromProduct(p) {
     const t = String(p.title || '').toLowerCase();
     const c = String(p.category || '').toLowerCase();
     const i = String(p.ideal_for || '').toLowerCase();
-    if (c.includes('curated') || s.startsWith('curated-set-')) return 'curated-set';
+    if (c.includes('curated') || c.includes('reel') || c.includes('dress set') || s.startsWith('curated-set-')) return 'curated-set';
     if (c === 'dupatta' || t.includes('dupatta')) return 'dupatta';
     if (c === 'lace' || t.includes('lace')) return 'lace';
     if (c === 'latkan' || t.includes('latkan')) return 'latkan';
-    if (s.includes('lining') || s.includes('astar') || t.includes('lining') || t.includes('astar')) return 'lining';
     if (s.includes('bottom-fabric') || t.includes('bottom fabric')) return 'bottom-fabric';
-    if (s.includes('top-fabric') || t.includes('top fabric') || t.includes('blouse piece') || (!t.includes('bottom') && /\b(blouses|kurtis|tops)\b/.test(i))) return 'top-fabric';
+    if (s.includes('top-fabric') || t.includes('top fabric') || t.includes('blouse piece') || s.includes('blouse-piece') || (!t.includes('bottom') && /\b(blouses|kurtis|tops)\b/.test(i) && (c === 'fabric' || c === 'silk' || c === 'net' || c === 'banarasi' || c === 'tissue silk' || c === 'plain fabric' || t.includes('brocade') || t.includes('silk')))) return 'top-fabric';
+    if (s.includes('saree-fall') || t.includes('saree fall')) return 'saree-accessory';
+    if (s.includes('lining') || s.includes('astar') || s.includes('bakram') || t.includes('lining') || t.includes('interfacing')) return 'lining';
+    if (c.includes('tailoring')) return 'sewing-notion';
     return 'fabric';
 }
 
@@ -334,6 +344,12 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
             ? clientContext.shortlistedSlugs.map((s) => String(s).toLowerCase())
             : []
     );
+    const wantsFreshAlternative =
+        /\b(aur\s+(?:options?|suits?|fabrics?|kapd[ea]|laces?|latkans?|designs?|kuch|koi|bata\w*|dikha\w*)|kuch\s*aur|dusri|dusra|alag|different|other|more|next|baki|naya|naye|variety|pasand\s+n[ah]+i)\b/i.test(qLower) ||
+        /^\s*(no|nahi|nhi)[.! ]*$/i.test(qLower);
+    const isCutFollowup = /\b(\d{2,3}\s*cm|tailor\s+to|bana\s+deta|kitna\s*meter|confirm|final|add\s*k[ae]?r)\b/i.test(qLower);
+    const explicitFabricMatch = qLower.match(/\b(crush|fandy|banarasi|banarsi|tissue|net|georgette|jorget|crepe|satin|rayon|velvet)\b/i);
+    const turnSeed = `${Array.isArray(history) ? history.length : 0}:${qLower.slice(0, 28)}`;
 
     return {
         tokens: Array.from(expandedTokens),
@@ -341,12 +357,16 @@ function extractSearchSignals(queryText, history, pageContext, clientContext) {
         historyTokens,
         wantsDiscount,
         wantsFabricOnly,
+        wantsFreshAlternative,
+        isCutFollowup,
+        explicitFabricRequested: Boolean(explicitFabricMatch),
         maxBudget,
         rejectedTokens,
         desiredColourTerms,
         requestedRole,
         rejectedRoles,
         shortlistedSlugs,
+        turnSeed,
         rawQuery: qLower
     };
 }
@@ -440,10 +460,10 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
         if (slugLower && signals.rawQuery.includes(slugLower)) score += 110;
         if (pageSlug && slugLower === pageSlug) score += 85;
 
-        // Only carry shortlist boost when user isn't specifically switching to a different component role
+        // Boost shortlisted items ONLY during active Q&A / cut confirmation (never lock out catalog on exploratory/fresh queries)
         const roleCompatibleWithShortlist = !signals.requestedRole || itemRole === signals.requestedRole;
-        if (!isRejected && roleCompatibleWithShortlist && signals.shortlistedSlugs.has(slugLower)) {
-            score += 34;
+        if (!isRejected && !signals.wantsFreshAlternative && (signals.isCutFollowup || signals.rawTokens.length >= 4) && roleCompatibleWithShortlist && signals.shortlistedSlugs.has(slugLower)) {
+            score += 24;
         }
 
         for (const tok of signals.tokens) {
@@ -461,15 +481,24 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
         }
 
         if (signals.wantsFabricOnly) {
-            if (catLower.includes('fabric') || fabricLower.includes('silk') || fabricLower.includes('satin') || fabricLower.includes('net')) {
-                score += 16;
-            } else if (catLower === 'lace' && !signals.shortlistedSlugs.has(slugLower)) {
-                score -= 14;
+            const wantsSetsExplicitly = /\b(set|sets|curated|combo)\b/i.test(signals.rawQuery);
+            if (itemRole !== 'curated-set' && (catLower.includes('fabric') || catLower === 'banarasi' || catLower === 'tissue silk' || catLower === 'net' || catLower === 'dupatta' || catLower === 'jorget' || catLower === 'organza')) {
+                score += 18;
+            } else if (wantsSetsExplicitly && itemRole === 'curated-set') {
+                score += 12;
+            } else if ((catLower === 'lace' || catLower === 'latkan' || itemRole === 'sewing-notion') && !signals.shortlistedSlugs.has(slugLower)) {
+                score -= 22;
+            }
+        } else if (!signals.requestedRole && /\b(suit|suits|salwar|anarkali|sharara|gharara|coord|co-ord|tunic)\b/i.test(signals.rawQuery) && !/\b(lace|latkan|border|trim|dori|kinari|astar|lining)\b/i.test(signals.rawQuery)) {
+            if (itemRole === 'curated-set' || titleLower.includes('dress material')) {
+                score += 26;
+            } else if (itemRole === 'lace' || itemRole === 'latkan' || itemRole === 'sewing-notion' || itemRole === 'lining') {
+                score -= 30;
             }
         }
 
-        if (eff.activeDiscountPct) {
-            score += signals.wantsDiscount ? 22 + Math.min(20, Math.round(eff.activeDiscountPct / 3)) : 2;
+        if (eff.activeDiscountPct && signals.wantsDiscount) {
+            score += 22 + Math.min(20, Math.round(eff.activeDiscountPct / 3));
         }
 
         if (signals.maxBudget !== null && eff.activePrice !== null) {
@@ -484,15 +513,151 @@ function scoreCatalogItems(products, signals, pageContext, cartItems, todayIST) 
             score -= 6;
         }
 
-        scored.push({ product: p, eff, score, isRejected, itemRole });
+        // Deterministic FNV-1a jitter breaks identical-score ties cleanly across queries without A-B alphabetical bias
+        let h = 2166136261;
+        const seedKey = `${slugLower}|${signals.turnSeed || ''}`;
+        for (let k = 0; k < seedKey.length; k++) {
+            h ^= seedKey.charCodeAt(k);
+            h = Math.imul(h, 16777619);
+        }
+        const varietyRank = (h >>> 0) % 997;
+
+        scored.push({ product: p, eff, score, isRejected, itemRole, varietyRank });
     }
 
     scored.sort((a, b) => {
         if (b.score !== a.score) return b.score - a.score;
-        return (b.eff.activeDiscountPct || 0) - (a.eff.activeDiscountPct || 0);
+        if (signals.wantsDiscount && (b.eff.activeDiscountPct || 0) !== (a.eff.activeDiscountPct || 0)) {
+            return (b.eff.activeDiscountPct || 0) - (a.eff.activeDiscountPct || 0);
+        }
+        return (b.varietyRank || 0) - (a.varietyRank || 0);
     });
 
     return scored;
+}
+
+function getColourBucket(colourStr) {
+    const first = String(colourStr || '').toLowerCase().split(/[\/&,]/)[0].trim();
+    for (const [family, terms] of Object.entries(COLOUR_FAMILIES)) {
+        if (terms.some((t) => first.includes(t))) return family;
+    }
+    return first || 'neutral';
+}
+
+function isMeaningfulAttr(val) {
+    const clean = String(val || '').trim();
+    return Boolean(clean) && !/^[-–—\s.]+$/.test(clean);
+}
+
+function selectDiverseCandidates(ranked, signals, limit = 16) {
+    const shortlistedSet = signals.shortlistedSlugs || new Set();
+    const isNarrowQuery =
+        signals.desiredColourTerms.size > 0 && Boolean(signals.requestedRole) && signals.explicitFabricRequested;
+    const wantsSuitsQuery = /\b(suit|suits|kurti|coord|co-ord|anarkali|sharara|gharara)\b/i.test(signals.rawQuery || '');
+
+    const validRanked = ranked.filter((e) => !e.isRejected);
+    const topValidScore = validRanked[0]?.score ?? 0;
+    const exactRolePoolCount = signals.requestedRole
+        ? validRanked.filter((e) => e.itemRole === signals.requestedRole).length
+        : 0;
+    const enforceExactRole = exactRolePoolCount >= 3;
+    const minRelevantScore = topValidScore >= 20 ? Math.max(10, Math.round(topValidScore * 0.45)) : -999;
+
+    const selected = [];
+    const usedSlugs = new Set();
+    const titleColourCounts = new Map();
+    const titleFamilyCounts = new Map();
+    const categoryCounts = new Map();
+    const fabricCounts = new Map();
+    const colourCounts = new Map();
+
+    // Pass 1: Enforce balanced category, title, colour & fabric diversity within the relevant score band
+    for (const entry of validRanked) {
+        if (entry.score < minRelevantScore) break;
+        if (enforceExactRole && entry.itemRole !== signals.requestedRole) continue;
+
+        const p = entry.product;
+        const slugL = String(p.slug || '').toLowerCase();
+        if (signals.wantsFreshAlternative && shortlistedSet.has(slugL)) continue;
+        if (usedSlugs.has(slugL)) continue;
+
+        const normTitle = String(p.title || '').trim().toLowerCase();
+        const rawPrimaryCol = String(p.colour || '').toLowerCase().split(/[\/&,]/)[0].trim();
+        const primaryColour = isMeaningfulAttr(rawPrimaryCol) ? rawPrimaryCol : slugL;
+        const tcKey = `${normTitle}|${primaryColour}`;
+        if ((titleColourCounts.get(tcKey) || 0) >= 1) continue;
+
+        if (!isNarrowQuery) {
+            if ((titleFamilyCounts.get(normTitle) || 0) >= 2) continue;
+
+            const catL = String(p.category || '').toLowerCase();
+            if (!signals.requestedRole) {
+                const capMap = wantsSuitsQuery
+                    ? { 'curated sets': 5, 'reels outfit': 9, fabric: 4, lace: 3, latkan: 3 }
+                    : { 'curated sets': 3, 'reels outfit': 4, fabric: 4, lace: 3, latkan: 3 };
+                if (capMap[catL] && (categoryCounts.get(catL) || 0) >= capMap[catL]) continue;
+            }
+
+            if (signals.desiredColourTerms.size === 0 && isMeaningfulAttr(rawPrimaryCol)) {
+                const colBucket = getColourBucket(p.colour);
+                if ((colourCounts.get(colBucket) || 0) >= 3) continue;
+            }
+
+            const fabKey = String(p.fabric || '').trim().toLowerCase();
+            if (isMeaningfulAttr(fabKey) && !signals.explicitFabricRequested && (fabricCounts.get(fabKey) || 0) >= 4) continue;
+        }
+
+        selected.push(entry);
+        usedSlugs.add(slugL);
+        titleColourCounts.set(tcKey, (titleColourCounts.get(tcKey) || 0) + 1);
+        titleFamilyCounts.set(normTitle, (titleFamilyCounts.get(normTitle) || 0) + 1);
+        const catL = String(p.category || '').toLowerCase();
+        categoryCounts.set(catL, (categoryCounts.get(catL) || 0) + 1);
+        if (isMeaningfulAttr(rawPrimaryCol)) {
+            const colBucket = getColourBucket(p.colour);
+            colourCounts.set(colBucket, (colourCounts.get(colBucket) || 0) + 1);
+        }
+        const fabKey = String(p.fabric || '').trim().toLowerCase();
+        if (isMeaningfulAttr(fabKey)) fabricCounts.set(fabKey, (fabricCounts.get(fabKey) || 0) + 1);
+
+        if (selected.length >= limit) return selected;
+    }
+
+    // Pass 2: Backfill within relevant items (relaxing family/colour caps while staying strictly inside role/relevance band)
+    for (const entry of validRanked) {
+        if (entry.score < minRelevantScore) break;
+        if (enforceExactRole && entry.itemRole !== signals.requestedRole) continue;
+
+        const p = entry.product;
+        const slugL = String(p.slug || '').toLowerCase();
+        if (usedSlugs.has(slugL)) continue;
+        if (signals.wantsFreshAlternative && shortlistedSet.has(slugL)) continue;
+
+        const normTitle = String(p.title || '').trim().toLowerCase();
+        const rawPrimaryCol = String(p.colour || '').toLowerCase().split(/[\/&,]/)[0].trim();
+        const tcKey = `${normTitle}|${isMeaningfulAttr(rawPrimaryCol) ? rawPrimaryCol : slugL}`;
+        if ((titleColourCounts.get(tcKey) || 0) >= 2) continue;
+
+        selected.push(entry);
+        usedSlugs.add(slugL);
+        titleColourCounts.set(tcKey, (titleColourCounts.get(tcKey) || 0) + 1);
+        if (selected.length >= limit) break;
+    }
+
+    // Pass 3: Fallback only if ultra-sparse query yielded < 4 items
+    if (selected.length < 4) {
+        for (const entry of validRanked) {
+            const p = entry.product;
+            const slugL = String(p.slug || '').toLowerCase();
+            if (usedSlugs.has(slugL)) continue;
+            if (signals.wantsFreshAlternative && shortlistedSet.has(slugL)) continue;
+            selected.push(entry);
+            usedSlugs.add(slugL);
+            if (selected.length >= Math.min(8, limit)) break;
+        }
+    }
+
+    return selected;
 }
 
 function formatProductLine(p, eff, statusNote = '') {
@@ -729,9 +894,9 @@ function analyzeSalesContext({
         strategyDirective += ` | Cut Metric: ${cmToMeterNote}.`;
     }
 
-    // Savings anchor on #1 product if discounted
+    // Savings anchor on #1 product or first discounted top match
     let topSavingsNote = '';
-    const lead = topMatched[0];
+    const lead = topMatched.find((e) => e?.eff?.mrp && e?.eff?.activeOfferPrice !== null && e.eff.mrp > e.eff.activeOfferPrice) || topMatched[0];
     if (lead?.eff?.mrp && lead?.eff?.activeOfferPrice !== null && lead.eff.mrp > lead.eff.activeOfferPrice) {
         const savedRs = Math.round((lead.eff.mrp - lead.eff.activeOfferPrice) * 100) / 100;
         topSavingsNote = `${lead.product.title}: MRP ₹${lead.eff.mrp} -> Offer ₹${lead.eff.activeOfferPrice} (Save ₹${savedRs}${lead.eff.endDate ? `, valid till ${lead.eff.endDate}` : ''})`;
@@ -771,22 +936,8 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
     const wantsHistory = /\b(history|legacy|gk store|kahan|started|old|rajender|kab|established|2000|2008)\b/i.test(qLower);
     const wantsPolicy = /\b(upi|paytm|gpay|phonepe|cash|advance|trial|alteration|return|refund|policy|urgent|delivery|time|kab tak)\b/i.test(qLower);
 
-    // Deduplicate excessive generic identical titles and push already-shown items down when user wants fresh/other picks
-    const wantsFreshAlternative = /\b(dusri|aur\s+dikhao|alag|other|pasand\s+n[ah]+i)\b/i.test(qLower) || /^\s*(no|nahi|nhi)[.! ]*$/i.test(qLower);
-    const shortlistedSet = signals.shortlistedSlugs;
-    const topMatched = [];
-    const titleCounts = new Map();
-    for (const entry of ranked) {
-        if (entry.isRejected) continue;
-        const slugL = String(entry.product.slug || '').toLowerCase();
-        if (wantsFreshAlternative && shortlistedSet.has(slugL)) continue;
-        const tKey = String(entry.product.title || '').trim().toLowerCase();
-        const cnt = titleCounts.get(tKey) || 0;
-        if (cnt >= 2) continue;
-        titleCounts.set(tKey, cnt + 1);
-        topMatched.push(entry);
-        if (topMatched.length >= 10) break;
-    }
+    // Select up to 16 genuinely diverse products across styles, colours, and fabrics
+    const topMatched = selectDiverseCandidates(ranked, signals, 16);
 
     const activeDiscounts = ranked
         .filter((entry) => entry.eff.activeOfferPrice !== null && !entry.isRejected)
@@ -808,6 +959,7 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
     const lines = [];
     lines.push(`=== LIVE INVENTORY (${todayIST}) ===`);
     lines.push(`Totals: ${products.length} products, ${services.length} services, ${ctxData.designSummary?.total || 0} designs (/designs/), stitched gallery (/works/), ${activeDiscounts.length} active discounts.`);
+    lines.push('Catalog Spread: Curated Sets (24, ₹1350+), Reels Outfits/Suits/Co-ords (73), Loose Fabrics (72: Crush/Fandy/Plain Satin/Rayon/Georgette ₹80-290/m, Banarasi ₹300/m, Heavy Net ₹250-399/m, Tissue Silk ₹210-650/m), Dupattas (14, ₹230-500/m), Laces (107: Arched/Velvet/Moti/Kaudi/Diamond/Mirror/Resham ₹15-100), Latkans (62: Gota/Kaudi/Pipe/Silver/Pearl ₹20-150).');
 
     if (offers.length > 0) {
         lines.push(`Campaigns: ${offers.map((o) => o.title).join(', ')}`);
@@ -839,6 +991,7 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
 
     lines.push(salesMeta.salesBriefText);
 
+    const shortlistedSet = signals.shortlistedSlugs;
     const topMatchedSlugs = new Set(topMatched.map((m) => String(m.product.slug || '').toLowerCase()));
 
     // Keep previously discussed items in a separate compact reference block so they never crowd out new role queries
@@ -957,6 +1110,7 @@ Never emit [QUICK_REPLIES] when frustrated/closing/ASK_NONE or simple factual re
      Good: '[Wine Maroon Suit Set](/products/curated-set-alif-set-081/)', '[Wine Maroon Bottom](/products/crush-bottom-fabric-03/)', '[Wine Maroon Dupatta](/products/crush-silk-dupatta-05/)', '[Lehenga Stitching](/services/lehenga/)'
    - Refer to products ONLY by short clickable link, never internal codes.
 2. [SHOW_ITEMS: card_id1, card_id2, ...]: Pick 1 to 4 BEST matching card_id values from TOP MATCHING PRODUCTS FOR CURRENT QUERY and emit ONE tag at the end:
+   - CATALOG VARIETY RULE: Do NOT repeat the same 2-3 products across every query. Actively show varied fabrics, styles, colours, and price points from the 16 diverse TOP MATCHING PRODUCTS below! When customer says "aur dikhao" / "more options", show completely fresh items NOT marked 'already shown earlier'.
    - REQUIRED WHEN SHOWING OPTIONS: Whenever you introduce/recommend specific product options by blue link OR customer asks "dikhao" / "dusri dikhao" OR selects an add-on like astar whose card hasn't appeared yet, YOU MUST emit [SHOW_ITEMS: ...] so the visual cards render immediately!
    - NEVER REPEAT ON CUT/TAILOR Q&A OR REJECTIONS: Check 'Card Mode:' in SALES BRIEF. If Card Mode is NO_CARDS or NO_REPEAT_SHOWN_CARDS, omit [SHOW_ITEMS] for items marked 'already shown earlier'. Never re-show rejected items when customer asked for "dusri".
    - EXACT COMPONENT ROLE MATCHING: When asked for a blouse/top fabric, lining, lace, or latkan, return ONLY matching [Role: ...] items. Never recommend bottom fabric for a blouse, and never mix rejected shades.
