@@ -120,11 +120,16 @@ export async function getThreadById(id) {
 
 export async function saveThread(thread) {
     if (!thread || !thread.id) return;
+    // Store lightweight copy in IndexedDB without holding giant raw base64 beyond preview
+    const safeThread = {
+        ...thread,
+        threadType: thread.threadType || (thread.curatedTask?.active ? 'curated-task' : 'chat'),
+    };
     try {
         const db = await openDb();
         await new Promise((resolve, reject) => {
             const tx = db.transaction(STORE_NAME, 'readwrite');
-            tx.objectStore(STORE_NAME).put(thread);
+            tx.objectStore(STORE_NAME).put(safeThread);
             tx.oncomplete = () => resolve();
             tx.onerror = () => reject(tx.error);
         });
@@ -140,8 +145,8 @@ export async function saveThread(thread) {
             }
         }
     } catch {
-        const list = readFallbackThreads().filter((t) => t.id !== thread.id);
-        list.unshift(thread);
+        const list = readFallbackThreads().filter((t) => t.id !== safeThread.id);
+        list.unshift(safeThread);
         writeFallbackThreads(list);
     }
 }

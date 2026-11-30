@@ -1842,6 +1842,7 @@ body.chat-active {
 /* Messages & Welcome Canvas */
 #chat-messages {
     flex-grow: 1;
+    min-height: 0;
     padding: 18px 16px;
     overflow-y: auto;
     background: #FFFFFF;
@@ -3236,6 +3237,1081 @@ body.chat-page-route .marquee-container {
 
 #chat-window.is-page-mode .alif-history-drawer {
     max-width: 320px;
+}
+
+/* =========================================================
+   CURATED SET TASK STUDIO (Canvas Map + Moodboard + Math)
+   ========================================================= */
+.gpt-chat-body-split {
+    display: flex;
+    flex-direction: row;
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+}
+
+.gpt-chat-main-col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.ct-header-pill {
+    margin-left: 8px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #111111;
+    color: #FFFFFF;
+    font-size: 0.65rem;
+    font-weight: 600;
+    letter-spacing: 0.3px;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.history-task-tag {
+    display: inline-block;
+    margin-right: 6px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: #111111;
+    color: #FFFFFF;
+    font-size: 0.58rem;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    vertical-align: middle;
+}
+
+/* Welcome Stage Featured Designer Task Launcher */
+.ct-welcome-task-launcher {
+    width: 100%;
+    max-width: 440px;
+    margin: 0 auto 14px;
+    padding: 13px 15px;
+    border-radius: 14px;
+    border: 1.5px solid #111111;
+    background: #FAF9F6;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    cursor: pointer;
+    transition: transform 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+.ct-welcome-task-launcher:hover {
+    background: #F4F1EA;
+    transform: translateY(-1px);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.06);
+}
+
+.ct-welcome-task-badge {
+    align-self: flex-start;
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.7px;
+    color: #FFFFFF;
+    background: #111111;
+    padding: 2px 7px;
+    border-radius: 4px;
+}
+
+.ct-welcome-task-title {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: #111111;
+    margin-top: 2px;
+}
+
+.ct-welcome-task-sub {
+    font-size: 0.74rem;
+    line-height: 1.38;
+    color: #575652;
+}
+
+/* Task Setup Brief Card */
+.ct-brief-stage {
+    width: 100%;
+    max-width: 520px;
+    margin: auto;
+    padding: 14px 4px;
+}
+
+.ct-brief-card {
+    background: #FFFFFF;
+    border: 1px solid #E5E3DD;
+    border-radius: 16px;
+    padding: 16px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.05);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.ct-brief-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.ct-brief-kicker {
+    font-size: 0.63rem;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    color: #6B655D;
+}
+
+.ct-brief-title {
+    margin: 2px 0 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: #111111;
+}
+
+.ct-brief-close {
+    border: 1px solid #DDDAD2;
+    background: #FFFFFF;
+    color: #444444;
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 0.72rem;
+    cursor: pointer;
+}
+
+.ct-brief-progress {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+}
+
+.ct-brief-seg {
+    height: 3px;
+    border-radius: 999px;
+    background: #EBEAE6;
+}
+
+.ct-brief-seg.is-active {
+    background: #111111;
+}
+
+.ct-brief-prompt {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: #111111;
+    margin-bottom: 8px;
+}
+
+.ct-brief-grid,
+.ct-brief-flair-row {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 7px;
+}
+
+.ct-brief-opt {
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 11px;
+    border: 1px solid #E5E3DD;
+    background: #FAF9F6;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.ct-brief-opt:hover,
+.ct-brief-opt.is-selected {
+    border-color: #111111;
+    background: #F4F1EA;
+}
+
+.ct-brief-opt-title {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: #111111;
+}
+
+.ct-brief-opt-hint {
+    font-size: 0.71rem;
+    color: #66635D;
+}
+
+.ct-brief-inputs {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.ct-brief-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.73rem;
+    font-weight: 600;
+    color: #333333;
+}
+
+.ct-brief-field input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid #D8D5CD;
+    font-size: 0.8rem;
+    color: #111111;
+}
+
+.ct-brief-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.ct-brief-back {
+    border: 1px solid #D8D5CD;
+    background: #FFFFFF;
+    color: #222222;
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    cursor: pointer;
+}
+
+.ct-brief-launch {
+    flex: 1;
+    border: none;
+    background: #111111;
+    color: #FFFFFF;
+    padding: 9px 16px;
+    border-radius: 999px;
+    font-size: 0.79rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+/* Sticky Mobile / Popup Task Progress Bar */
+.ct-sticky-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 12px;
+    background: #FAF9F6;
+    border-bottom: 1px solid #E8E6E0;
+    flex-shrink: 0;
+}
+
+.ct-sticky-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.ct-sticky-step {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: #111111;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ct-sticky-stats {
+    font-size: 0.68rem;
+    color: #66635D;
+}
+
+.ct-sticky-open-btn {
+    flex-shrink: 0;
+    border: none;
+    background: #111111;
+    color: #FFFFFF;
+    padding: 6px 11px;
+    border-radius: 999px;
+    font-size: 0.71rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+/* Inline Chat Map Lock Receipt */
+.ct-inline-receipt {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(33, 75, 51, 0.25);
+    background: #F1F6F2;
+    color: #1B3B28;
+}
+
+.ct-inline-receipt > div {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.ct-inline-receipt-kicker {
+    font-size: 0.64rem;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+}
+
+.ct-inline-receipt-main {
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+/* Task-Aware Card Buttons */
+.ct-card-task-actions {
+    display: flex;
+    gap: 4px;
+    padding: 0 8px 8px;
+}
+
+.ct-card-lock-btn {
+    flex: 1;
+    border: none;
+    border-radius: 7px;
+    background: #111111;
+    color: #FFFFFF;
+    font-size: 0.68rem;
+    font-weight: 600;
+    padding: 6px 6px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ct-card-lock-btn.is-locked {
+    background: #214B33;
+}
+
+.ct-card-lock-btn:disabled {
+    opacity: 0.65;
+    cursor: default;
+}
+
+.ct-card-pin-btn {
+    border: 1px solid #D8D5CD;
+    border-radius: 7px;
+    background: #FFFFFF;
+    color: #222222;
+    font-size: 0.66rem;
+    font-weight: 600;
+    padding: 6px 7px;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.ct-card-pin-btn.is-pinned {
+    background: #111111;
+    color: #FFFFFF;
+    border-color: #111111;
+}
+
+/* Task Blueprint Board Panel (Mobile Drawer Default, Desktop Split Canvas Override Below) */
+.ct-board-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.34);
+    z-index: 29;
+}
+
+.ct-board {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(100%, 400px);
+    background: #FAF9F6;
+    border-left: 1px solid #E5E3DD;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    transform: translateX(100%);
+    transition: transform 0.22s ease;
+    box-shadow: -8px 0 28px rgba(0, 0, 0, 0.12);
+}
+
+.ct-board.is-mobile-open {
+    transform: translateX(0);
+}
+
+.ct-board-header {
+    padding: 12px 14px;
+    background: #FFFFFF;
+    border-bottom: 1px solid #E8E6E0;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.ct-board-kicker {
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    color: #6B655D;
+}
+
+.ct-board-title {
+    margin: 2px 0;
+    font-size: 0.94rem;
+    font-weight: 600;
+    color: #111111;
+}
+
+.ct-board-sub {
+    font-size: 0.72rem;
+    color: #575652;
+}
+
+.ct-board-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.ct-board-exit-btn {
+    border: 1px solid #DDDAD2;
+    background: #FFFFFF;
+    color: #444444;
+    border-radius: 999px;
+    padding: 4px 9px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ct-board-mobile-close {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 1px solid #E5E3DD;
+    background: #FFFFFF;
+    color: #111111;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.ct-board-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.ct-section {
+    background: #FFFFFF;
+    border: 1px solid #ECEAE3;
+    border-radius: 12px;
+    padding: 10px 11px;
+}
+
+.ct-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.71rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #111111;
+    margin-bottom: 8px;
+}
+
+.ct-section-meta,
+.ct-section-link {
+    font-size: 0.67rem;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    color: #6B655D;
+    text-decoration: none;
+}
+
+.ct-section-link {
+    color: #1D63ED;
+}
+
+/* Outfit Moodboard Collage */
+.ct-palette-dots {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.ct-palette-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 1px solid rgba(0, 0, 0, 0.16);
+}
+
+.ct-moodboard-strip {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+}
+
+.ct-mood-slot {
+    flex: 0 0 56px;
+    padding: 4px;
+    border-radius: 9px;
+    border: 1px dashed #D8D5CD;
+    background: #FAF9F6;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+}
+
+.ct-mood-slot.is-locked {
+    border-style: solid;
+    border-color: #111111;
+    background: #FFFFFF;
+}
+
+.ct-mood-slot.is-active {
+    border-style: solid;
+    border-color: #111111;
+    box-shadow: 0 0 0 1px #111111;
+}
+
+.ct-mood-slot.is-skipped {
+    opacity: 0.52;
+}
+
+.ct-mood-slot img {
+    width: 46px;
+    height: 46px;
+    border-radius: 6px;
+    object-fit: cover;
+}
+
+.ct-mood-empty {
+    width: 46px;
+    height: 46px;
+    border-radius: 6px;
+    background: #EFECE5;
+    color: #6B655D;
+    font-size: 0.72rem;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.ct-mood-label {
+    font-size: 0.62rem;
+    font-weight: 600;
+    color: #222222;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+}
+
+/* Stepped Blueprint Map */
+.ct-map-list {
+    display: flex;
+    flex-direction: column;
+}
+
+.ct-map-node {
+    display: flex;
+    gap: 9px;
+    align-items: stretch;
+}
+
+.ct-map-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 20px;
+    flex-shrink: 0;
+}
+
+.ct-map-icon {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 1.5px solid #D0CCC3;
+    background: #FFFFFF;
+    color: #575652;
+    font-size: 0.65rem;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.ct-map-node.is-locked .ct-map-icon {
+    background: #214B33;
+    border-color: #214B33;
+    color: #FFFFFF;
+}
+
+.ct-map-node.is-active .ct-map-icon {
+    border-color: #111111;
+    background: #111111;
+    color: #FFFFFF;
+}
+
+.ct-map-node.is-skipped .ct-map-icon {
+    background: #F1EFEA;
+    color: #88847C;
+}
+
+.ct-map-line {
+    width: 1.5px;
+    flex: 1;
+    min-height: 10px;
+    background: #E5E3DD;
+    margin: 2px 0;
+}
+
+.ct-map-node.is-locked .ct-map-line {
+    background: #214B33;
+}
+
+.ct-map-body {
+    flex: 1;
+    min-width: 0;
+    padding-bottom: 11px;
+}
+
+.ct-map-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.ct-map-title-btn {
+    border: none;
+    background: transparent;
+    padding: 0;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #111111;
+    text-align: left;
+    cursor: pointer;
+}
+
+.ct-map-node.is-skipped .ct-map-title-btn {
+    text-decoration: line-through;
+    color: #88847C;
+}
+
+.ct-map-est {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #444444;
+    white-space: nowrap;
+}
+
+.ct-locked-card {
+    margin-top: 6px;
+    padding: 7px;
+    border-radius: 9px;
+    background: #FAF9F6;
+    border: 1px solid #ECEAE3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ct-locked-card img {
+    width: 38px;
+    height: 38px;
+    border-radius: 6px;
+    object-fit: cover;
+    flex-shrink: 0;
+}
+
+.ct-locked-info {
+    flex: 1;
+    min-width: 0;
+}
+
+.ct-locked-name {
+    display: block;
+    font-size: 0.73rem;
+    font-weight: 600;
+    color: #111111;
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ct-locked-sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 3px;
+    font-size: 0.67rem;
+    color: #575652;
+}
+
+.ct-qty-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: #FFFFFF;
+    border: 1px solid #DDDAD2;
+    border-radius: 999px;
+    padding: 1px 6px;
+    font-weight: 600;
+    color: #111111;
+}
+
+.ct-qty-pill button {
+    border: none;
+    background: transparent;
+    color: #111111;
+    font-size: 0.74rem;
+    font-weight: 700;
+    padding: 0 2px;
+    cursor: pointer;
+}
+
+.ct-locked-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+}
+
+.ct-pending-meta {
+    margin-top: 3px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.ct-pending-note {
+    font-size: 0.69rem;
+    color: #6B655D;
+}
+
+.ct-pending-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ct-mini-btn {
+    border: none;
+    background: #111111;
+    color: #FFFFFF;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 0.67rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ct-mini-link {
+    border: none;
+    background: transparent;
+    padding: 0;
+    font-size: 0.67rem;
+    font-weight: 600;
+    color: #111111;
+    cursor: pointer;
+}
+
+.ct-mini-link.is-muted {
+    color: #777777;
+    font-weight: 500;
+}
+
+/* Compare Pinboard & Works Strip & Spec Selector */
+.ct-compare-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.ct-compare-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px;
+    border-radius: 8px;
+    background: #FAF9F6;
+    border: 1px solid #ECEAE3;
+}
+
+.ct-compare-card img {
+    width: 40px;
+    height: 40px;
+    border-radius: 6px;
+    object-fit: cover;
+}
+
+.ct-compare-info {
+    flex: 1;
+    min-width: 0;
+}
+
+.ct-compare-title {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #111111;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ct-compare-price {
+    font-size: 0.68rem;
+    color: #575652;
+}
+
+.ct-compare-btns {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    align-items: flex-end;
+}
+
+.ct-spec-toggle {
+    width: 100%;
+    border: none;
+    background: transparent;
+    padding: 2px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: #111111;
+    cursor: pointer;
+}
+
+.ct-spec-panel {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid #ECEAE3;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.ct-spec-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.ct-spec-label {
+    font-size: 0.67rem;
+    font-weight: 600;
+    color: #575652;
+}
+
+.ct-spec-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.ct-spec-chip {
+    border: 1px solid #DDDAD2;
+    background: #FFFFFF;
+    color: #222222;
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 0.66rem;
+    cursor: pointer;
+}
+
+.ct-spec-chip.is-active {
+    background: #111111;
+    color: #FFFFFF;
+    border-color: #111111;
+}
+
+.ct-spec-notes {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 0.67rem;
+    font-weight: 600;
+    color: #575652;
+}
+
+.ct-spec-notes input {
+    border: 1px solid #DDDAD2;
+    border-radius: 7px;
+    padding: 6px 8px;
+    font-size: 0.73rem;
+}
+
+.ct-works-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+}
+
+.ct-work-thumb {
+    text-decoration: none;
+    color: #222222;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.ct-work-thumb img {
+    width: 100%;
+    aspect-ratio: 1;
+    object-fit: cover;
+    border-radius: 7px;
+}
+
+.ct-work-thumb span {
+    font-size: 0.62rem;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Board Sticky Footer Receipt & Handoff */
+.ct-board-footer {
+    background: #FFFFFF;
+    border-top: 1px solid #E5E3DD;
+    padding: 11px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ct-receipt {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 0.72rem;
+    color: #333333;
+}
+
+.ct-receipt-row {
+    display: flex;
+    justify-content: space-between;
+}
+
+.ct-receipt-row.is-subtle {
+    color: #6B655D;
+}
+
+.ct-receipt-total {
+    display: flex;
+    justify-content: space-between;
+    padding-top: 4px;
+    margin-top: 2px;
+    border-top: 1px solid #ECEAE3;
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: #111111;
+}
+
+.ct-receipt-note {
+    font-size: 0.66rem;
+    color: #6B655D;
+    margin-top: 2px;
+}
+
+.ct-receipt-note.is-good {
+    color: #214B33;
+    font-weight: 600;
+}
+
+.ct-handoff-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.ct-handoff-bag-btn {
+    width: 100%;
+    border: none;
+    border-radius: 999px;
+    background: #111111;
+    color: #FFFFFF;
+    padding: 9px 12px;
+    font-size: 0.77rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ct-handoff-wa-btn {
+    width: 100%;
+    border: 1px solid #111111;
+    border-radius: 999px;
+    background: #FFFFFF;
+    color: #111111;
+    padding: 8px 12px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ct-handoff-bag-btn:disabled,
+.ct-handoff-wa-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+/* Desktop Split Canvas (>= 980px in Full Page Mode) */
+@media (min-width: 980px) {
+    #chat-window.is-page-mode.has-task-board .ct-sticky-bar,
+    #chat-window.is-page-mode.has-task-board .ct-board-backdrop,
+    #chat-window.is-page-mode.has-task-board .ct-board-mobile-close {
+        display: none;
+    }
+
+    #chat-window.is-page-mode.has-task-board .ct-board {
+        position: relative;
+        inset: auto;
+        width: 390px;
+        flex-shrink: 0;
+        transform: none;
+        box-shadow: none;
+        z-index: 1;
+    }
+
+    #chat-window.is-page-mode.has-task-board #chat-messages {
+        padding-left: max(20px, calc((100% - 680px) / 2));
+        padding-right: max(20px, calc((100% - 680px) / 2));
+    }
+
+    #chat-window.is-page-mode.has-task-board #chat-input-area,
+    #chat-window.is-page-mode.has-task-board .gpt-quick-drawer {
+        max-width: 710px;
+    }
 }
 
 /* CLIENT REVIEWS OVERRIDES */

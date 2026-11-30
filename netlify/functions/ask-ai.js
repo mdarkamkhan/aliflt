@@ -37,6 +37,10 @@ const {
     encodeVectorToInt8Base64,
 } = require('./lib/visual-matcher');
 
+const {
+    buildCuratedTaskContext,
+} = require('./lib/curated-task-engine');
+
 const STOP_WORDS = new Set([
     'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'can', 'do', 'for', 'from',
     'have', 'how', 'i', 'in', 'is', 'it', 'me', 'my', 'of', 'on', 'or', 'please',
@@ -1020,9 +1024,11 @@ function buildIntakeCardForTurn({
     const q = String(message || '').toLowerCase();
     const justSubmittedIntake = Array.isArray(clientContext?.intakeAnswers) && clientContext.intakeAnswers.length > 0;
     const priorDone = Boolean(clientContext?.intakeCompleted || clientContext?.intakeDismissed);
+    const inCuratedTask = Boolean(clientContext?.curatedTask?.active);
     const startsNewGarment = /\b(ek\s+aur|naya|new|ab\s+(?:ek|mujhe)\s+(?:lehenga|blouse|suit|saree|kurti))\b/i.test(q);
 
     if (
+        inCuratedTask ||
         justSubmittedIntake ||
         (priorDone && !startsNewGarment) ||
         hasImage ||
@@ -1462,6 +1468,7 @@ function analyzeSalesContext({
 
     const intakeMeta = signals.intakeMeta || { byofOnly: false, entries: [] };
     const effectiveTailoringOrUrgency = asksTailoringRateOrUrgency || intakeMeta.byofOnly;
+    const inCuratedTask = Boolean(clientContext?.curatedTask?.active);
 
     // 4. Route Buyer Archetype & Pick Single Best Move
     let archetype = 'general-consultation';
@@ -1498,6 +1505,16 @@ function analyzeSalesContext({
         cardMode = 'NO_CARDS';
         trustHook = '';
         strategyDirective = 'DE-ESCALATE CALMLY WITH ZERO PITCH: Apologize simply and warmly in 1 line ("Sorry aapko sahi option nahi mil paaya..."). ZERO 7-day alteration mention, ZERO advance optional mention, ZERO [SHOW_ITEMS], ZERO [QUICK_REPLIES]. Let them leave peacefully.';
+    } else if (inCuratedTask && !(hasImage && visualSearch)) {
+        archetype = 'curated-task-designer';
+        askMode = 'ASK_MAX_ONE';
+        cardMode = 'SHOW_IF_NEW_PRODUCT';
+        trustHook = '';
+        const activeStepId = clientContext.curatedTask.activeStepId || 'top';
+        const isReviewStage = clientContext.curatedTask.stage === 'review' || activeStepId === 'stitching';
+        strategyDirective = isReviewStage
+            ? 'CURATED TASK REVIEW / TAILORING STAGE: Read CURATED SET DESIGNER TASK WORKSPACE. Celebrate how locked pieces harmonize, confirm tailoring plan/rates & 7-day free fitting guarantee via [SHOW_ITEMS] (service card if applicable), and guide customer to finalize via Add All to Bag or Master-Ji WhatsApp Sheet in their Task Board.'
+            : `CURATED SET TASK MODE (Active Step: ${activeStepId}): Follow CURATED SET DESIGNER TASK WORKSPACE strictly! Recommend 2 to 4 best harmony-matched options from BEST MATCHED OPTIONS FOR ACTIVE STEP via [SHOW_ITEMS: id1, id2, ...], give crisp designer reasoning (drape, shade, meterage & line cost), and invite customer to lock one via button or verbal reply. If user asks to lock an option in prose, emit [TASK_LOCK: ${activeStepId}:card_id].`;
     } else if (isGreetingOnly) {
         archetype = 'warm-greeting';
         askMode = 'ASK_MAX_ONE';
@@ -1636,10 +1653,29 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
         ? runVisualCatalogSearch(products, visualQueryProfile, todayIST)
         : null;
 
+    const curatedTaskState = clientContext?.curatedTask?.active ? clientContext.curatedTask : null;
+    const curatedTaskResult = curatedTaskState
+        ? buildCuratedTaskContext({
+            products,
+            services,
+            visualIndex: bundledVisualIndex,
+            taskState: curatedTaskState,
+            querySignals: signals,
+            todayIST,
+            getEffectivePricing,
+            inferRole: inferRoleFromProduct
+        })
+        : null;
+
     // Select up to 16 genuinely diverse products across styles, colours, and fabrics
     let topMatched = selectDiverseCandidates(ranked, signals, 16);
     if (visualSearch && Array.isArray(visualSearch.topVisualEntries) && visualSearch.topVisualEntries.length > 0) {
         topMatched = visualSearch.topVisualEntries;
+    } else if (curatedTaskResult && Array.isArray(curatedTaskResult.rankedCandidates) && curatedTaskResult.rankedCandidates.length > 0) {
+        const prodEntries = curatedTaskResult.rankedCandidates
+            .filter((c) => c.kind === 'product' && c.product)
+            .map((c) => ({ product: c.product, eff: c.eff, score: c.score }));
+        if (prodEntries.length > 0) topMatched = prodEntries;
     }
 
     const activeDiscounts = ranked
@@ -1696,6 +1732,10 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
 
     lines.push(salesMeta.salesBriefText);
 
+    if (curatedTaskResult) {
+        lines.push(curatedTaskResult.taskContextText);
+    }
+
     if (visualSearch) {
         lines.push('\n=== VISUAL PHOTO FINDER ANALYSIS (FULL-CATALOG MATCH) ===');
         lines.push(`Photo Mode: ${visualSearch.mode} | Overall Match Tier: ${visualSearch.overallTier} | Top Visual Score: ${visualSearch.topScore}/100`);
@@ -1715,14 +1755,16 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
         .filter((r) => shortlistedSet.has(String(r.product.slug || '').toLowerCase()) && !topMatchedSlugs.has(String(r.product.slug || '').toLowerCase()))
         .slice(0, 5);
 
-    lines.push('\n--- TOP MATCHING PRODUCTS FOR CURRENT QUERY ---');
-    for (const entry of topMatched) {
-        const isAlreadyShown = shortlistedSet.has(String(entry.product.slug || '').toLowerCase());
-        const visualTag = Number.isFinite(entry.matchScore)
-            ? `Visual ${entry.matchScore}% (${entry.label}: ${entry.whyMatches}${entry.whyDiffers ? ` | Diff: ${entry.whyDiffers}` : ''})`
-            : '';
-        const combinedStatus = [visualTag, isAlreadyShown ? 'already shown earlier' : ''].filter(Boolean).join(' ; ');
-        lines.push(formatProductLine(entry.product, entry.eff, combinedStatus));
+    if (!curatedTaskResult || hasImage) {
+        lines.push('\n--- TOP MATCHING PRODUCTS FOR CURRENT QUERY ---');
+        for (const entry of topMatched) {
+            const isAlreadyShown = shortlistedSet.has(String(entry.product.slug || '').toLowerCase());
+            const visualTag = Number.isFinite(entry.matchScore)
+                ? `Visual ${entry.matchScore}% (${entry.label}: ${entry.whyMatches}${entry.whyDiffers ? ` | Diff: ${entry.whyDiffers}` : ''})`
+                : '';
+            const combinedStatus = [visualTag, isAlreadyShown ? 'already shown earlier' : ''].filter(Boolean).join(' ; ');
+            lines.push(formatProductLine(entry.product, entry.eff, combinedStatus));
+        }
     }
 
     if (extraShortlisted.length > 0) {
@@ -1752,13 +1794,23 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
         lines.push(`- ${s.title}: ${startText}${includeDesc && s.description ? ` | ${s.description.slice(0, 140)}` : ''} | url: ${s.url} | card_id: ${s.slug}`);
     }
 
+    const taskMeta = curatedTaskResult
+        ? {
+            activeStepId: curatedTaskResult.activeStep?.id || null,
+            recommendedMeters: curatedTaskResult.activeStep?.recommendedMeters || 1,
+            unit: curatedTaskResult.activeStep?.unit || 'm',
+            swatchMap: curatedTaskResult.swatchMap || {}
+        }
+        : null;
+
     return {
         contextText: lines.join('\n'),
         wantsHistory,
         wantsPolicy,
         intakeCard: salesMeta.intakeCard || null,
         cardMode: salesMeta.cardMode || 'SHOW_IF_NEW_PRODUCT',
-        visualMatches: visualSearch?.visualMatchesMap || null
+        visualMatches: visualSearch?.visualMatchesMap || null,
+        taskMeta
     };
 }
 
@@ -1873,6 +1925,7 @@ Never emit [QUICK_REPLIES] when frustrated/closing/ASK_NONE or simple factual re
    - Read FULL 'Includes:' on curated sets — never skip bottom or lining listed there.
    - Quote 'Price: ₹X/meter' explicitly with **per meter**. Show exact Bag / loose vs set math cleanly from Bag Math & Inventory.
 5. Fallback: Only use [SHOW_CATALOG: lace|latkan|blouse|all] if no specific card_id fits.
+6. CURATED TASK LOCK TAG (TASK MODE ONLY): If CURATED SET DESIGNER TASK WORKSPACE is active and the customer explicitly asks to lock/finalize a shown option in chat text ("yeh wala lock kar do", "isse top final karo"), emit [TASK_LOCK: activeStepId:card_id] (or :card_id:qty if qty requested) so their Blueprint Map updates automatically.
 
 === URGENT & 2-DAY TAILORING CONVERSION RULES (CRITICAL) ===
 - Urgent tailoring minimum is **24 hours** at **₹0 extra charge**. Since **2 days = 48 hours (>= 24h)**, 2-day stitching IS POSSIBLE at alif. after quick slot check on WhatsApp (7250740009) or Call (7250470009).
@@ -2071,7 +2124,7 @@ exports.handler = async (event) => {
             })
             : null;
 
-        const { contextText, wantsHistory, wantsPolicy, intakeCard, cardMode, visualMatches } = formatDynamicContext(
+        const { contextText, wantsHistory, wantsPolicy, intakeCard, cardMode, visualMatches, taskMeta } = formatDynamicContext(
             bundledAiContext,
             message,
             history,
@@ -2183,6 +2236,7 @@ exports.handler = async (event) => {
                 reply,
                 intakeCard: intakeCard || undefined,
                 visualMatches: visualMatches || undefined,
+                taskMeta: taskMeta || undefined,
                 meta: {
                     model: usedModel,
                     catalogUpdatedAt: bundledAiContext.generatedAt || null,
