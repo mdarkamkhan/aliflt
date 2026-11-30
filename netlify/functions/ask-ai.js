@@ -1613,7 +1613,7 @@ function analyzeSalesContext({
         lines.push(`Relevant Trust Proof -> ${trustHook}`);
     }
 
-    return { bagEntries, salesBriefText: lines.join('\n'), intakeCard };
+    return { bagEntries, salesBriefText: lines.join('\n'), intakeCard, cardMode };
 }
 
 function formatDynamicContext(ctxData, message, history, clientContext, todayIST, hasImage = false, visualQueryProfile = null) {
@@ -1757,6 +1757,7 @@ function formatDynamicContext(ctxData, message, history, clientContext, todayIST
         wantsHistory,
         wantsPolicy,
         intakeCard: salesMeta.intakeCard || null,
+        cardMode: salesMeta.cardMode || 'SHOW_IF_NEW_PRODUCT',
         visualMatches: visualSearch?.visualMatchesMap || null
     };
 }
@@ -1978,27 +1979,48 @@ async function callGeminiWithTimeout(modelName, apiKey, payload, timeoutMs) {
     }
 }
 
-// Post-process: if the model wrote markdown product links but forgot [SHOW_ITEMS:], auto-inject it.
-// Extracts up to 4 unique slugs from /products/{slug}/ or /services/{slug}/ href patterns.
-// Skips injection when reply already has [SHOW_ITEMS:] or [SHOW_CATALOG:] or is in NO_CARDS mode
-// (detected by absence of any /products/ or /services/ link).
-function autoInjectShowItems(reply) {
+// Post-process: if the model wrote markdown product/service links in prose but forgot [SHOW_ITEMS:],
+// or emitted a partial [SHOW_ITEMS:] omitting linked options, inject/merge those slugs so visual cards
+// always render beside product links (unless cardMode suppresses cards).
+function autoInjectShowItems(reply, cardMode = 'SHOW_IF_NEW_PRODUCT') {
     if (!reply) return reply;
-    if (/\[SHOW_ITEMS:/i.test(reply) || /\[SHOW_CATALOG/i.test(reply)) return reply;
+    if (cardMode === 'NO_CARDS' || /\[SHOW_CATALOG/i.test(reply)) return reply;
 
-    // Match markdown links pointing to product or service pages
-    const hrefRe = /\[[^\]]+\]\(\/(products|services)\/([a-z0-9][a-z0-9-]*)\/?[^)]*\)/gi;
-    const slugs = [];
+    const hrefRe = /\[[^\]]+\]\(\s*(?:https?:\/\/[^/\s)]+)?\/(products|services)\/([a-z0-9][a-z0-9-]*)\/?[^)\s]*\s*\)/gi;
+    const linkedSlugs = [];
     let m;
     while ((m = hrefRe.exec(reply)) !== null) {
-        const slug = m[2];
-        if (!slugs.includes(slug)) slugs.push(slug);
-        if (slugs.length >= 4) break;
+        const slug = m[2].toLowerCase();
+        if (!linkedSlugs.includes(slug)) linkedSlugs.push(slug);
+        if (linkedSlugs.length >= 4) break;
     }
-    if (slugs.length === 0) return reply;
+    if (linkedSlugs.length === 0) return reply;
 
-    // Append tag after the last sentence so it appears at the end of the reply
-    return reply.trimEnd() + '\n[SHOW_ITEMS: ' + slugs.join(', ') + ']';
+    const existingMatch = reply.match(/\[SHOW_ITEMS:\s*([^\]]+)\]/i);
+    if (!existingMatch) {
+        return reply.trimEnd() + '\n[SHOW_ITEMS: ' + linkedSlugs.join(', ') + ']';
+    }
+
+    // Preserve explicit counts for intake teasers and non-repeat follow-ups
+    if (cardMode === 'SHOW_TWO_TEASERS' || cardMode === 'NO_REPEAT_SHOWN_CARDS') {
+        return reply;
+    }
+
+    const existingSlugs = existingMatch[1]
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const existingLower = new Set(existingSlugs.map((s) => s.replace(/^\/?(products|services)\//i, '').replace(/\/$/, '').toLowerCase()));
+    const merged = [...existingSlugs];
+    for (const slug of linkedSlugs) {
+        if (merged.length >= 4) break;
+        if (!existingLower.has(slug)) {
+            existingLower.add(slug);
+            merged.push(slug);
+        }
+    }
+    if (merged.length === existingSlugs.length) return reply;
+    return reply.replace(/\[SHOW_ITEMS:\s*[^\]]+\]/i, `[SHOW_ITEMS: ${merged.join(', ')}]`);
 }
 
 exports.handler = async (event) => {
@@ -2049,7 +2071,7 @@ exports.handler = async (event) => {
             })
             : null;
 
-        const { contextText, wantsHistory, wantsPolicy, intakeCard, visualMatches } = formatDynamicContext(
+        const { contextText, wantsHistory, wantsPolicy, intakeCard, cardMode, visualMatches } = formatDynamicContext(
             bundledAiContext,
             message,
             history,
@@ -2151,8 +2173,8 @@ exports.handler = async (event) => {
             };
         }
 
-        // Deterministic fallback: if model wrote prose product links but forgot [SHOW_ITEMS:], inject it now.
-        reply = autoInjectShowItems(reply);
+        // Deterministic fallback: ensure prose product/service links always render matching visual cards.
+        reply = autoInjectShowItems(reply, cardMode);
 
         return {
             statusCode: 200,
