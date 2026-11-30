@@ -55,8 +55,21 @@ function hashBufferShort(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseRateLimitError(errTxt) {
+  const txt = String(errTxt || '');
+  const isDailyExhausted = /PerDay|GenerateRequestsPerDay|billing details/i.test(txt) && !/PerMinute/i.test(txt);
+  const delayMatch = txt.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
+  const retryMs = delayMatch ? Math.min(35000, Math.max(3000, Math.ceil(Number(delayMatch[1]) * 1000))) : 6000;
+  return { isDailyExhausted, retryMs };
+}
+
 /** Call Gemini Vision once to inspect a catalog thumbnail and emit structured boutique DNA JSON. */
-async function extractProductVisionDna(product, imgBuffer, localPath, apiKey) {
+async function extractProductVisionDna(product, imgBuffer, localPath, apiKey, quotaState) {
+  if (quotaState?.exhausted) return null;
   const ext = path.extname(localPath).toLowerCase();
   const mimeType =
     ext === '.png' ? 'image/png' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/webp';
@@ -81,6 +94,7 @@ async function extractProductVisionDna(product, imgBuffer, localPath, apiKey) {
 
   let loggedVisionErr = false;
   for (const model of models) {
+    if (quotaState?.exhausted) break;
     for (let attempt = 0; attempt < 2; attempt++) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const controller = new AbortController();
@@ -107,17 +121,25 @@ async function extractProductVisionDna(product, imgBuffer, localPath, apiKey) {
           }),
         });
         if (!res.ok) {
+          const errTxt = await res.text().catch(() => '');
           if (!loggedVisionErr) {
-            const errTxt = await res.text().catch(() => '');
             console.warn(`[visual-index] Vision API ${model} HTTP ${res.status}: ${errTxt.slice(0, 180)}`);
             loggedVisionErr = true;
           }
-          if (res.status === 429 && attempt === 0) {
-            await new Promise((r) => setTimeout(r, 3000));
-            continue;
+          if (res.status === 429) {
+            const { isDailyExhausted, retryMs } = parseRateLimitError(errTxt);
+            if (isDailyExhausted) {
+              if (quotaState) quotaState.dailyHitCount = (quotaState.dailyHitCount || 0) + 1;
+              break;
+            }
+            if (attempt === 0) {
+              await sleep(retryMs);
+              continue;
+            }
           }
           break;
         }
+        if (quotaState) quotaState.consecutiveFailures = 0;
         const data = await res.json();
         const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
         const parsed = JSON.parse(rawText);
@@ -138,6 +160,12 @@ async function extractProductVisionDna(product, imgBuffer, localPath, apiKey) {
       } finally {
         clearTimeout(timer);
       }
+    }
+  }
+  if (quotaState) {
+    quotaState.consecutiveFailures = (quotaState.consecutiveFailures || 0) + 1;
+    if ((quotaState.dailyHitCount || 0) >= models.length || quotaState.consecutiveFailures >= 3) {
+      quotaState.exhausted = true;
     }
   }
   return null;
@@ -206,7 +234,8 @@ export async function syncVisualIndex({
   rootDir = process.cwd(),
   paletteOnly = false,
   forceRefresh = false,
-  concurrency = 4,
+  concurrency = 1,
+  delayMs = 1500,
 } = {}) {
   loadDotEnvIfNeeded(rootDir);
 
@@ -310,33 +339,47 @@ export async function syncVisualIndex({
     fs.writeFileSync(targetPath, JSON.stringify(payload));
   };
 
+  const quotaState = { exhausted: false, dailyHitCount: 0, consecutiveFailures: 0 };
+
   if (apiKey && visionQueue.length > 0) {
     let processed = 0;
-    await mapWithConcurrency(visionQueue, concurrency, async (job) => {
-      const { product, localImgPath, imgBytes, sha, needDna, needVec } = job;
-      const cur = nextBySlug[product.slug] || {};
-      let dna = cur.dna || null;
-      if (needDna) {
-        dna = await extractProductVisionDna(product, imgBytes, localImgPath, apiKey);
-        if (dna) {
-          cur.dna = dna;
-          visionUpdated++;
+    try {
+      await mapWithConcurrency(visionQueue, concurrency, async (job, idx) => {
+        if (quotaState.exhausted) return;
+        const { product, localImgPath, imgBytes, sha, needDna, needVec } = job;
+        const cur = nextBySlug[product.slug] || {};
+        let dna = cur.dna || null;
+        if (needDna) {
+          dna = await extractProductVisionDna(product, imgBytes, localImgPath, apiKey, quotaState);
+          if (dna) {
+            cur.dna = dna;
+            visionUpdated++;
+          }
         }
-      }
-      if (needVec && (cur.dna || product.title)) {
-        const vecB64 = await embedVisualProfile(product, cur.dna || {}, apiKey);
-        if (vecB64) {
-          cur.vecB64 = vecB64;
-          vectorUpdated++;
+        if (!quotaState.exhausted && needVec && (cur.dna || product.title)) {
+          const vecB64 = await embedVisualProfile(product, cur.dna || {}, apiKey);
+          if (vecB64) {
+            cur.vecB64 = vecB64;
+            vectorUpdated++;
+          }
         }
-      }
-      cur.imageSha256 = sha;
-      cur.indexedAt = new Date().toISOString();
-      nextBySlug[product.slug] = cur;
+        cur.imageSha256 = sha;
+        cur.indexedAt = new Date().toISOString();
+        nextBySlug[product.slug] = cur;
 
-      processed++;
-      if (processed % 25 === 0) persist();
-    });
+        processed++;
+        if (processed % 10 === 0) persist();
+        if (!quotaState.exhausted && delayMs > 0 && idx < visionQueue.length - 1) {
+          await sleep(delayMs);
+        }
+      });
+    } finally {
+      persist();
+    }
+    if (quotaState.exhausted) {
+      const remaining = Math.max(0, visionQueue.filter((q) => !nextBySlug[q.product.slug]?.dna?.visual_summary).length);
+      console.warn(`[visual-index] Quota exhausted cleanly — saved ${visionUpdated} Vision DNA + ${vectorUpdated} vectors; ${remaining} Vision DNA remaining for next reset.`);
+    }
   }
 
   persist();
