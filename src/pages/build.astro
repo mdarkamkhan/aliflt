@@ -1,0 +1,14 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import AIChatWidget from '../components/AIChatWidget';
+---
+
+<BaseLayout
+  title="Custom Curated Set Builder"
+  description="Apna custom curated suit, lehenga, gown ya sharara khud step-by-step fabrics, dupattas, astar, lace aur latkans choose karke design karein — alif. Studio."
+  hideFooter={true}
+>
+  <section class="alif-chat-page-shell" aria-label="alif. Custom Curated Set Builder">
+    <AIChatWidget client:load isPageMode={true} initialOpen={true} initialStudioMode={true} />
+  </section>
+</BaseLayout>

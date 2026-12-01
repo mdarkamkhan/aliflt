@@ -30,11 +30,13 @@ import {
   resolveStepQuantityForItem,
   resolvePartUnitLabel,
   resolveItemUnitPriceNumber,
+  rebuildTaskConfiguration,
 } from '../scripts/curatedTaskClient.js';
 import CuratedTaskBoard, {
   CuratedBriefCard,
   type CuratedBriefSubmitPayload,
 } from './CuratedTaskBoard';
+import CuratedCatalogPicker from './CuratedCatalogPicker';
 
 interface CatalogItem {
   id?: string;
@@ -1140,14 +1142,18 @@ export default function AIChatWidget({
   initialOpen = false,
   initialMessage = '',
   isPageMode = false,
+  initialStudioMode = false,
 }: {
   initialOpen?: boolean;
   initialMessage?: string;
   isPageMode?: boolean;
+  initialStudioMode?: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(isPageMode ? true : initialOpen);
   const [isHiddenOnChatRoute, setIsHiddenOnChatRoute] = useState(() =>
-    typeof window !== 'undefined' && !isPageMode && window.location.pathname.startsWith('/chat')
+    typeof window !== 'undefined' &&
+    !isPageMode &&
+    (window.location.pathname.startsWith('/chat') || window.location.pathname.startsWith('/build'))
   );
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
@@ -1162,7 +1168,13 @@ export default function AIChatWidget({
   const [addedFeedbackMap, setAddedFeedbackMap] = useState<Record<string, boolean>>({});
   const [speechSupported, setSpeechSupported] = useState(false);
   const [isListening, setIsListening] = useState(false);
-  const [curatedTask, setCuratedTask] = useState<any>(null);
+  const [curatedTask, setCuratedTask] = useState<any>(() =>
+    initialStudioMode
+      ? createCuratedTaskState({ occasion: 'festive', silhouette: 'salwar-suit', flairLevel: 'standard' })
+      : null
+  );
+  const [studioView, setStudioView] = useState<'catalog' | 'copilot'>('catalog');
+  const [studioBannerMsg, setStudioBannerMsg] = useState('');
   const [showTaskBriefSetup, setShowTaskBriefSetup] = useState(false);
   const [isTaskDrawerOpen, setIsTaskDrawerOpen] = useState(false);
   const [taskSwatchMap, setTaskSwatchMap] = useState<Record<string, string[]>>({});
@@ -1172,6 +1184,7 @@ export default function AIChatWidget({
   const threadMetaRef = useRef<{ id: string; createdAt: number; title: string } | null>(null);
   const curatedTaskRef = useRef<any>(null);
   curatedTaskRef.current = curatedTask;
+  const studioBannerTimerRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1224,18 +1237,21 @@ export default function AIChatWidget({
       const savedId = getActiveThreadId();
       if (savedId) {
         getThreadById(savedId).then((thr: StoredThread | null) => {
-          if (thr && Array.isArray(thr.messages) && thr.messages.length > 0) {
+          if (!thr) return;
+          if (initialStudioMode && !thr.curatedTask?.active) return;
+          if ((Array.isArray(thr.messages) && thr.messages.length > 0) || thr.curatedTask?.active) {
             threadMetaRef.current = {
               id: thr.id,
               createdAt: thr.createdAt,
               title: thr.title,
             };
             setActiveThreadIdState(thr.id);
-            setMessages(thr.messages);
+            setMessages(Array.isArray(thr.messages) ? thr.messages : []);
             historyRef.current = Array.isArray(thr.geminiHistory) ? thr.geminiHistory : [];
             if (thr.curatedTask?.active) {
               setCuratedTask(thr.curatedTask);
               curatedTaskRef.current = thr.curatedTask;
+              setStudioView('catalog');
             }
           }
         });
@@ -1256,7 +1272,9 @@ export default function AIChatWidget({
     };
 
     const handlePageLoad = () => {
-      const onChatPage = window.location.pathname.startsWith('/chat');
+      const onChatPage =
+        window.location.pathname.startsWith('/chat') ||
+        window.location.pathname.startsWith('/build');
       setIsHiddenOnChatRoute(onChatPage);
       if (onChatPage) {
         syncFloatingOpenState(false);
@@ -1318,22 +1336,25 @@ export default function AIChatWidget({
     hadImage: boolean,
     taskOverride?: any
   ) => {
-    if (updatedMessages.length === 0) return;
-
     const activeTask = taskOverride !== undefined ? taskOverride : curatedTaskRef.current;
+    if (updatedMessages.length === 0 && !activeTask?.active) return;
+
     const now = Date.now();
+    const taskTitle = activeTask?.active
+      ? `${activeTask.silhouetteLabel || 'Curated Set'} — ${activeTask.occasionLabel || 'Build'}`
+      : null;
+
     if (!threadMetaRef.current) {
       const newId = createNewThreadId();
-      const taskTitle = activeTask?.active
-        ? `${activeTask.silhouetteLabel || 'Curated Set'} — ${activeTask.occasionLabel || 'Build'}`
-        : generateThreadTitle(firstQueryText, hadImage);
       threadMetaRef.current = {
         id: newId,
         createdAt: now,
-        title: taskTitle,
+        title: taskTitle || generateThreadTitle(firstQueryText, hadImage),
       };
       setActiveThreadId(newId);
       setActiveThreadIdState(newId);
+    } else if (taskTitle && activeTask?.active) {
+      threadMetaRef.current.title = taskTitle;
     }
 
     const shortlistedCodes: string[] = [];
@@ -1404,6 +1425,8 @@ export default function AIChatWidget({
     const restoredTask = thr.curatedTask?.active ? thr.curatedTask : null;
     setCuratedTask(restoredTask);
     curatedTaskRef.current = restoredTask;
+    setStudioView('catalog');
+    setStudioBannerMsg('');
     setShowTaskBriefSetup(false);
     setIsTaskDrawerOpen(false);
     setShowHistoryDrawer(false);
@@ -1696,18 +1719,47 @@ export default function AIChatWidget({
     await persistThreadState(updatedMsgs, historyRef.current, firstUserText, hadImg);
   };
 
-  // --- Curated Set Task Studio Handlers ---
+  // --- Curated Set Task Studio Handlers (Manual Catalog Primary + Secondary AI Co-Pilot) ---
+  const showTransientStudioBanner = (msg: string) => {
+    setStudioBannerMsg(msg);
+    if (studioBannerTimerRef.current) clearTimeout(studioBannerTimerRef.current);
+    studioBannerTimerRef.current = setTimeout(() => setStudioBannerMsg(''), 3000);
+  };
+
+  const persistTaskOnlyChange = async (nextTask: any, msgsOverride?: Message[]) => {
+    setCuratedTask(nextTask);
+    curatedTaskRef.current = nextTask;
+    const activeMsgs = msgsOverride || messages;
+    const firstUserText = activeMsgs.find((m) => m.role === 'user')?.text || '';
+    const hadImg = activeMsgs.some((m) => Boolean(m.imagePreview));
+    await persistThreadState(activeMsgs, historyRef.current, firstUserText, hadImg, nextTask);
+  };
+
   const handleEnterCuratedTaskMode = () => {
     loadCatalog();
     setShowPlusMenu(false);
     setShowQuickDrawer(false);
-    if (messages.length > 0 && !curatedTaskRef.current?.active) {
+    setShowTaskBriefSetup(false);
+    if (curatedTaskRef.current?.active) {
+      setStudioView('catalog');
+      if (!isPageMode) syncFloatingOpenState(true);
+      return;
+    }
+    if (messages.length > 0) {
       handleResetChat();
     }
-    setShowTaskBriefSetup(true);
+    const starterTask = createCuratedTaskState({
+      occasion: 'festive',
+      silhouette: 'salwar-suit',
+      flairLevel: 'standard',
+    });
+    setCuratedTask(starterTask);
+    curatedTaskRef.current = starterTask;
+    setStudioView('catalog');
     if (!isPageMode) {
       syncFloatingOpenState(true);
     }
+    persistTaskOnlyChange(starterTask, []);
   };
 
   const handleLaunchCuratedTask = async (payload: CuratedBriefSubmitPayload) => {
@@ -1720,31 +1772,27 @@ export default function AIChatWidget({
     setCuratedTask(newTask);
     curatedTaskRef.current = newTask;
     setShowTaskBriefSetup(false);
-
-    const firstStepLabel = newTask.steps[0]?.label || 'Top Fabric';
-    const prefBits = [
-      `Design Brief: ${newTask.silhouetteLabel} for ${newTask.occasionLabel} (${payload.flairLevel === 'heavy-flare' ? 'Grand Royal Ghera' : 'Balanced Boutique Fit'})`,
-      payload.colourPreference ? `Shade/Fabric: ${payload.colourPreference}` : '',
-      payload.budgetTarget ? `Budget around ₹${payload.budgetTarget}` : '',
-      `Step 1 (${firstStepLabel}) ke best designer options suggest karein.`,
-    ].filter(Boolean);
-
-    await sendMessage(prefBits.join(' | '), undefined, [], newTask);
+    setStudioView('catalog');
+    await persistTaskOnlyChange(newTask, []);
   };
 
-  const persistTaskOnlyChange = async (nextTask: any) => {
-    setCuratedTask(nextTask);
-    curatedTaskRef.current = nextTask;
-    if (messages.length > 0) {
-      const firstUserText = messages.find((m) => m.role === 'user')?.text || '';
-      const hadImg = messages.some((m) => Boolean(m.imagePreview));
-      await persistThreadState(messages, historyRef.current, firstUserText, hadImg, nextTask);
-    }
-  };
-
-  const handleLockTaskItem = async (stepId: string, item: CatalogItem) => {
+  const handleUpdateTaskConfig = async (patch: { silhouette?: string; occasion?: string; flairLevel?: string }) => {
     const currentTask = curatedTaskRef.current;
-    if (!currentTask?.active || isLoading) return;
+    if (!currentTask?.active) return;
+    const nextTask = rebuildTaskConfiguration(currentTask, patch);
+    await persistTaskOnlyChange(nextTask);
+  };
+
+  const handleSelectManualStepTab = async (stepId: string) => {
+    const currentTask = curatedTaskRef.current;
+    if (!currentTask?.active) return;
+    const nextTask = focusStepInTask(currentTask, stepId);
+    await persistTaskOnlyChange(nextTask);
+  };
+
+  const handleLockTaskItem = async (stepId: string, item: CatalogItem, triggerAiNext: boolean = false) => {
+    const currentTask = curatedTaskRef.current;
+    if (!currentTask?.active || (triggerAiNext && isLoading)) return;
     const targetStep = currentTask.steps.find((s: any) => s.id === stepId);
     if (!targetStep) return;
 
@@ -1779,8 +1827,17 @@ export default function AIChatWidget({
     setMessages(msgsWithReceipt);
 
     const nextActiveStep = nextTask.steps.find((s: any) => s.id === nextTask.activeStepId);
-    const rippleNote = ripple ? ` Harmony check: ${ripple.message}` : '';
+    if (!triggerAiNext) {
+      const nextMsg =
+        nextTask.stage === 'review'
+          ? `Locked ${lockedPart.title} — Complete set ready! Board check karein ya AI Review lein.`
+          : `Locked ${lockedPart.title} (${qtyLabel}) -> Next: ${nextActiveStep?.label || 'Done'}`;
+      showTransientStudioBanner(ripple ? `${nextMsg} (Tip: swap/review downstream shades)` : nextMsg);
+      await persistTaskOnlyChange(nextTask, msgsWithReceipt);
+      return;
+    }
 
+    const rippleNote = ripple ? ` Harmony check: ${ripple.message}` : '';
     if (nextTask.stage === 'review') {
       await sendMessage(
         `All steps confirmed! Last locked: ${lockedPart.title} for ${targetStep.label}.${rippleNote} Ab complete ${nextTask.silhouetteLabel} review + tailoring guarantee share karein.`,
@@ -1796,7 +1853,7 @@ export default function AIChatWidget({
         nextTask
       );
     } else {
-      await persistTaskOnlyChange(nextTask);
+      await persistTaskOnlyChange(nextTask, msgsWithReceipt);
     }
   };
 
@@ -1830,32 +1887,73 @@ export default function AIChatWidget({
     });
   };
 
-  const handleTaskFocusStep = async (stepId: string) => {
+  const handleAskAiForStep = async (stepId: string) => {
     const currentTask = curatedTaskRef.current;
     if (!currentTask?.active || isLoading) return;
     const nextTask = focusStepInTask(currentTask, stepId);
-    await persistTaskOnlyChange(nextTask);
+    setCuratedTask(nextTask);
+    curatedTaskRef.current = nextTask;
+    setStudioView('copilot');
     setIsTaskDrawerOpen(false);
     const stepObj = nextTask.steps.find((s: any) => s.id === stepId);
-    if (stepObj) {
-      await sendMessage(
-        `"${stepObj.label}" step par focus karein aur current look ke hisab se best options dikhao.`,
-        undefined,
-        messages,
-        nextTask
-      );
+    const targetText = stepObj
+      ? `"${stepObj.label}" (${stepObj.recommendedMeters}${stepObj.unit}) ke liye mere locked items ke hisab se best matching designer options aur styling reason batayein.`
+      : 'Current step ke best matching designer options suggest karein.';
+    await sendMessage(targetText, undefined, messages, nextTask);
+  };
+
+  const handleAskAiReviewSet = async () => {
+    const currentTask = curatedTaskRef.current;
+    if (!currentTask?.active || isLoading) return;
+    setStudioView('copilot');
+    setIsTaskDrawerOpen(false);
+    await sendMessage(
+      `Mere selected ${currentTask.silhouetteLabel} parts ka designer review karein — color harmony, sheer/astar need, meterage sufficiency aur best finishing tip batayein.`,
+      undefined,
+      messages,
+      currentTask
+    );
+  };
+
+  const handleTaskFocusStep = async (stepId: string) => {
+    const currentTask = curatedTaskRef.current;
+    if (!currentTask?.active) return;
+    const nextTask = focusStepInTask(currentTask, stepId);
+    await persistTaskOnlyChange(nextTask);
+    setIsTaskDrawerOpen(false);
+    if (studioView === 'copilot' && !isLoading) {
+      const stepObj = nextTask.steps.find((s: any) => s.id === stepId);
+      if (stepObj) {
+        await sendMessage(
+          `"${stepObj.label}" step par focus karein aur current look ke hisab se best options dikhao.`,
+          undefined,
+          messages,
+          nextTask
+        );
+      }
     }
   };
 
   const handleTaskSkipStep = async (stepId: string) => {
     const currentTask = curatedTaskRef.current;
-    if (!currentTask?.active || isLoading) return;
+    if (!currentTask?.active) return;
     const skippedStep = currentTask.steps.find((s: any) => s.id === stepId);
     const nextTask = skipStepInTask(currentTask, stepId);
     setCuratedTask(nextTask);
     curatedTaskRef.current = nextTask;
 
     const nextActive = nextTask.steps.find((s: any) => s.id === nextTask.activeStepId);
+    if (studioView === 'catalog') {
+      showTransientStudioBanner(
+        nextTask.stage === 'review'
+          ? `Skipped ${skippedStep?.label || stepId} — Set review ready!`
+          : `Skipped ${skippedStep?.label || stepId} -> Next: ${nextActive?.label || ''}`
+      );
+      await persistTaskOnlyChange(nextTask);
+      return;
+    }
+
+    if (isLoading) return;
     if (nextTask.stage === 'review') {
       await sendMessage(
         `${skippedStep?.label || stepId} skip kiya hai. Ab complete outfit blueprint review karein.`,
@@ -2391,10 +2489,49 @@ export default function AIChatWidget({
             </div>
           )}
 
-          {/* Split Body: Focused Chat Main Column + Right/Drawer Task Blueprint Board */}
+          {/* Split Body: Focused Studio/Chat Main Column + Right/Drawer Task Blueprint Board */}
           <div className="gpt-chat-body-split">
             <div className="gpt-chat-main-col">
-              {/* Messages / Empty Welcome Canvas */}
+              {curatedTask?.active && (
+                <div className="ct-studio-mode-bar" role="tablist" aria-label="Studio Mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={studioView === 'catalog'}
+                    className={`ct-studio-mode-btn ${studioView === 'catalog' ? 'is-active' : ''}`}
+                    onClick={() => setStudioView('catalog')}
+                  >
+                    Browse Catalog (Manual)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={studioView === 'copilot'}
+                    className={`ct-studio-mode-btn ${studioView === 'copilot' ? 'is-active' : ''}`}
+                    onClick={() => setStudioView('copilot')}
+                  >
+                    AI Co-Pilot {messages.length > 0 ? `(${messages.length})` : ''}
+                  </button>
+                </div>
+              )}
+
+              {curatedTask?.active && studioView === 'catalog' ? (
+                <CuratedCatalogPicker
+                  taskState={curatedTask}
+                  searchCatalog={searchCatalog}
+                  isLoadingCatalog={isFetchingCatalogRef.current && searchCatalog.length === 0}
+                  onSelectStepTab={handleSelectManualStepTab}
+                  onUpdateConfig={handleUpdateTaskConfig}
+                  onLockManualItem={(sId, item) => handleLockTaskItem(sId, item, false)}
+                  onTogglePinCompare={handleTogglePinCompare}
+                  onSkipStep={handleTaskSkipStep}
+                  onAskAiForStep={handleAskAiForStep}
+                  onAskAiReviewSet={handleAskAiReviewSet}
+                  onSwitchToCopilot={() => setStudioView('copilot')}
+                  lastLockBanner={studioBannerMsg}
+                />
+              ) : (
+              /* Messages / Empty Welcome Canvas */
               <div id="chat-messages" className={isEmptyWelcome ? 'is-empty-state' : ''}>
                 {showTaskBriefSetup ? (
                   <div className="ct-brief-stage">
@@ -2403,6 +2540,39 @@ export default function AIChatWidget({
                       onStartTask={handleLaunchCuratedTask}
                       onCancel={() => setShowTaskBriefSetup(false)}
                     />
+                  </div>
+                ) : curatedTask?.active && messages.length === 0 && !isLoading ? (
+                  <div className="ct-copilot-empty">
+                    <div className="ct-copilot-kicker">SECONDARY AI CO-PILOT</div>
+                    <h3 className="ct-copilot-heading">
+                      Designer Advice for {curatedTask.silhouetteLabel}
+                    </h3>
+                    <p className="ct-copilot-sub">
+                      Aap manual catalog se parts add kar sakte hain, ya kisi bhi step par AI se color harmony, drape aur matching suggestions pooch sakte hain.
+                    </p>
+                    <div className="ct-copilot-starters">
+                      <button
+                        type="button"
+                        className="ct-ai-pill-btn"
+                        onClick={() => handleAskAiForStep(curatedTask.activeStepId)}
+                      >
+                        Suggest Best Match for {activeTaskStep?.label || 'Current Step'}
+                      </button>
+                      <button
+                        type="button"
+                        className="ct-ai-pill-btn is-outline"
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        Upload Saree / Reference Photo
+                      </button>
+                      <button
+                        type="button"
+                        className="ct-ai-pill-btn is-outline"
+                        onClick={() => setStudioView('catalog')}
+                      >
+                        Back to Manual Catalog
+                      </button>
+                    </div>
                   </div>
                 ) : isEmptyWelcome ? (
                   <div className="gpt-welcome-stage">
@@ -2422,10 +2592,10 @@ export default function AIChatWidget({
                       className="ct-welcome-task-launcher"
                       onClick={handleEnterCuratedTaskMode}
                     >
-                      <span className="ct-welcome-task-badge">DESIGNER TASK MODE</span>
-                      <span className="ct-welcome-task-title">Build Custom Curated Set (Step-by-Step Map)</span>
+                      <span className="ct-welcome-task-badge">CURATED SET STUDIO</span>
+                      <span className="ct-welcome-task-title">Build Custom Curated Set (Manual + AI Studio)</span>
                       <span className="ct-welcome-task-sub">
-                        Occasion &amp; silhouette select karein — AI meterage, color harmony &amp; moodboard ke saath poora set design karega
+                        Har category se khud kapde, lace aur astar add karein — live Map, Moodboard &amp; AI Co-Pilot madad ke saath
                       </span>
                     </button>
 
@@ -2592,7 +2762,7 @@ export default function AIChatWidget({
                                                 onClick={(e) => {
                                                   e.preventDefault();
                                                   e.stopPropagation();
-                                                  handleLockTaskItem(activeTaskStep.id, item);
+                                                  handleLockTaskItem(activeTaskStep.id, item, true);
                                                 }}
                                               >
                                                 {alreadyLockedThis
@@ -2740,24 +2910,9 @@ export default function AIChatWidget({
               </>
             )}
           </div>
+              )}
 
-          {/* Optional Quick Prompts Popover */}
-          {showQuickDrawer && !isEmptyWelcome && (
-            <div className="gpt-quick-drawer">
-              {PROMPT_SUGGESTIONS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="chat-chip"
-                  onClick={() => sendMessage(item.msg)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Hidden Image File Picker for Photo Match */}
+          {/* Hidden Image File Picker for Photo Match (always mounted across Catalog/Chat modes) */}
           <input
             ref={fileInputRef}
             type="file"
@@ -2766,8 +2921,26 @@ export default function AIChatWidget({
             onChange={handleImageFileChange}
           />
 
-          {/* ChatGPT-Style Floating Rounded Composer */}
-          <form id="chat-input-area" onSubmit={handleSubmit}>
+          {!(curatedTask?.active && studioView === 'catalog') && (
+            <>
+              {/* Optional Quick Prompts Popover */}
+              {showQuickDrawer && !isEmptyWelcome && (
+                <div className="gpt-quick-drawer">
+                  {PROMPT_SUGGESTIONS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="chat-chip"
+                      onClick={() => sendMessage(item.msg)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* ChatGPT-Style Floating Rounded Composer */}
+              <form id="chat-input-area" onSubmit={handleSubmit}>
             {pendingImage && (
               <>
                 <div className={`gpt-composer-attachment ${input.trim().length < 2 ? 'needs-text' : ''}`}>
@@ -2923,6 +3096,8 @@ export default function AIChatWidget({
               </div>
             </div>
           </form>
+            </>
+          )}
             </div>
 
             {curatedTask?.active && (
@@ -2943,7 +3118,7 @@ export default function AIChatWidget({
                   onSkipStep={handleTaskSkipStep}
                   onAdjustQty={handleTaskAdjustQty}
                   onClearStep={handleTaskClearStep}
-                  onLockPinned={(sId, pItem) => handleLockTaskItem(sId, pItem)}
+                  onLockPinned={(sId, pItem) => handleLockTaskItem(sId, pItem, studioView === 'copilot')}
                   onUnpinCandidate={(sId, slugTok) => {
                     const existing = Array.isArray(curatedTask.pinnedCompare?.[sId])
                       ? curatedTask.pinnedCompare[sId]

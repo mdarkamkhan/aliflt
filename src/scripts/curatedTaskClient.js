@@ -251,6 +251,11 @@ export function lockPartIntoTask(taskState, stepId, item, qtyOverride = null, sw
     (item.url ? String(item.url).replace(/^\/?(products|services)\//, '').replace(/\/$/, '') : '') ||
     item.title;
 
+  const resolvedSwatches =
+    Array.isArray(swatches) && swatches.length > 0
+      ? swatches.slice(0, 3)
+      : inferClientSwatchesForItem(item);
+
   const lockedPart = {
     stepId,
     slug,
@@ -267,7 +272,7 @@ export function lockPartIntoTask(taskState, stepId, item, qtyOverride = null, sw
     qty,
     unit,
     lineTotal,
-    swatches: Array.isArray(swatches) ? swatches.slice(0, 3) : [],
+    swatches: resolvedSwatches,
   };
 
   const nextLocked = { ...taskState.lockedParts, [stepId]: lockedPart };
@@ -501,4 +506,379 @@ export function buildMasterJiSpecWhatsApp(taskState, locationInfo = null) {
   }
   lines.push('Please confirm stock cuts & stitching slot.');
   return lines.join('\n');
+}
+
+export const STUDIO_COLOR_FILTERS = [
+  { id: 'all', label: 'All Shades', tokens: [] },
+  { id: 'wine', label: 'Wine / Maroon', tokens: ['wine', 'maroon', 'burgundy', 'plum'] },
+  { id: 'red', label: 'Red / Scarlet', tokens: ['red', 'scarlet', 'crimson', 'vermillion', 'rust'] },
+  { id: 'gold', label: 'Gold / Champagne', tokens: ['gold', 'champagne', 'antique', 'beige', 'bronze'] },
+  { id: 'yellow', label: 'Haldi / Yellow', tokens: ['yellow', 'haldi', 'mustard', 'butter'] },
+  { id: 'green', label: 'Teal / Emerald', tokens: ['teal', 'green', 'emerald', 'sage', 'olive', 'mehendi', 'peacock'] },
+  { id: 'pink', label: 'Pink / Rani', tokens: ['pink', 'rani', 'magenta', 'rose', 'mauve', 'peach'] },
+  { id: 'white', label: 'White / Ivory', tokens: ['white', 'ivory', 'pearl', 'cream', 'off white', 'off-white'] },
+  { id: 'blue', label: 'Blue / Navy', tokens: ['blue', 'navy', 'royal', 'aqua', 'sky'] },
+  { id: 'black', label: 'Black / Silver', tokens: ['black', 'silver', 'grey', 'gray'] },
+];
+
+const CLIENT_HEX_MAP = [
+  ['wine', '#6b1d2f'],
+  ['burgundy', '#6b1d2f'],
+  ['maroon', '#6e1b26'],
+  ['crimson', '#a81c2b'],
+  ['scarlet', '#b92228'],
+  ['red', '#b8252a'],
+  ['rust', '#a64d2d'],
+  ['rani', '#c82b6e'],
+  ['magenta', '#b82468'],
+  ['pink', '#d86d8f'],
+  ['rose', '#c97b84'],
+  ['mauve', '#9b7485'],
+  ['peach', '#e6a58d'],
+  ['haldi', '#eab308'],
+  ['mustard', '#c8941e'],
+  ['yellow', '#ebc138'],
+  ['antique gold', '#b58d3d'],
+  ['champagne', '#dfd1b8'],
+  ['gold', '#c9a145'],
+  ['beige', '#d6c6ad'],
+  ['emerald', '#0f5c41'],
+  ['teal', '#115e59'],
+  ['sage', '#9caf88'],
+  ['green', '#1d6b47'],
+  ['navy', '#1d2b4f'],
+  ['royal blue', '#1e429f'],
+  ['blue', '#2e5ea8'],
+  ['purple', '#5b2a6e'],
+  ['lavender', '#b8a2cc'],
+  ['pearl', '#f2eee4'],
+  ['ivory', '#f4f0e4'],
+  ['cream', '#efe9d9'],
+  ['white', '#f7f7f5'],
+  ['silver', '#c2c5ca'],
+  ['black', '#1e1e21'],
+];
+
+const CLIENT_CONTRAST_MAP = {
+  wine: ['champagne', 'gold', 'ivory', 'cream', 'beige', 'peach', 'pink', 'pearl'],
+  maroon: ['gold', 'champagne', 'yellow', 'haldi', 'ivory', 'cream', 'beige'],
+  red: ['gold', 'champagne', 'ivory', 'cream', 'yellow', 'green'],
+  yellow: ['red', 'scarlet', 'pink', 'rani', 'magenta', 'green', 'gold', 'ivory'],
+  green: ['gold', 'champagne', 'yellow', 'haldi', 'ivory', 'pink', 'magenta', 'teal'],
+  pink: ['gold', 'ivory', 'champagne', 'silver', 'teal', 'green', 'sage'],
+  white: ['gold', 'rose gold', 'silver', 'pearl', 'wine', 'pink', 'teal', 'green'],
+  gold: ['wine', 'maroon', 'teal', 'emerald', 'red', 'pink', 'ivory', 'black'],
+  blue: ['silver', 'gold', 'white', 'ivory', 'champagne', 'pink'],
+  black: ['gold', 'silver', 'champagne', 'ivory', 'white', 'red'],
+};
+
+export function inferClientSwatchesForItem(item) {
+  const blob = `${item?.colour || ''} ${item?.title || ''}`.toLowerCase();
+  const hexes = [];
+  for (const [tok, hex] of CLIENT_HEX_MAP) {
+    if (blob.includes(tok) && !hexes.includes(hex)) {
+      hexes.push(hex);
+      if (hexes.length >= 3) break;
+    }
+  }
+  return hexes;
+}
+
+const STEP_SUBCATEGORY_FILTERS = {
+  fabricMain: [
+    { id: 'all', label: 'All Fabrics' },
+    { id: 'crush-fandy', label: 'Crush & Fandy' },
+    { id: 'net-sequin', label: 'Net & Sequin' },
+    { id: 'banarasi-tissue', label: 'Banarasi & Tissue' },
+    { id: 'plain-satin', label: 'Plain & Satin' },
+  ],
+  bottom: [
+    { id: 'all', label: 'All Bottom Bases' },
+    { id: 'dedicated-bottom', label: 'Embroidered Bottoms' },
+    { id: 'plain-satin', label: 'Plain & Silk Bases' },
+  ],
+  dupatta: [
+    { id: 'all', label: 'All Dupattas' },
+    { id: 'crush', label: 'Crush Silk' },
+    { id: 'fandy', label: 'Fandy Silk' },
+    { id: 'tissue-net', label: 'Tissue & Sheer Net' },
+  ],
+  lining: [
+    { id: 'all', label: 'All Linings' },
+    { id: 'cotton', label: 'Breathable Cotton' },
+    { id: 'deluxe', label: 'Premium & Deluxe' },
+  ],
+  lace: [
+    { id: 'all', label: 'All Laces' },
+    { id: 'narrow', label: 'Narrow (<=1")' },
+    { id: 'wide', label: 'Wide Border (>1")' },
+    { id: 'scallop-zari', label: 'Scallop / Mirror / Moti' },
+  ],
+  latkan: [
+    { id: 'all', label: 'All Latkans' },
+    { id: 'gota', label: 'Gota' },
+    { id: 'kaudi', label: 'Kaudi' },
+    { id: 'designer', label: 'Pearl / Mirror / Heavy' },
+  ],
+  stitching: [
+    { id: 'all', label: 'All Services' },
+  ],
+};
+
+export function getStepFilterSubcategories(stepId) {
+  if (stepId === 'bottom') return STEP_SUBCATEGORY_FILTERS.bottom;
+  if (stepId === 'dupatta') return STEP_SUBCATEGORY_FILTERS.dupatta;
+  if (stepId === 'lining') return STEP_SUBCATEGORY_FILTERS.lining;
+  if (stepId === 'lace') return STEP_SUBCATEGORY_FILTERS.lace;
+  if (stepId === 'latkan') return STEP_SUBCATEGORY_FILTERS.latkan;
+  if (stepId === 'stitching') return STEP_SUBCATEGORY_FILTERS.stitching;
+  return STEP_SUBCATEGORY_FILTERS.fabricMain;
+}
+
+function parseLaceWidthInches(sizeStr) {
+  const clean = String(sizeStr || '').toLowerCase();
+  if (!clean) return null;
+  if (clean.includes('2½') || clean.includes('2.5')) return 2.5;
+  if (clean.includes('1½') || clean.includes('1.5')) return 1.5;
+  if (clean.includes('¾') || clean.includes('three-fourth') || clean.includes('0.75')) return 0.75;
+  if (clean.includes('½') || clean.includes('half') || clean.includes('0.5')) return 0.5;
+  const numMatch = clean.match(/(\d+(?:\.\d+)?)\s*(?:inch|in|")/);
+  return numMatch ? Number(numMatch[1]) : null;
+}
+
+function matchesSubFilter(item, stepId, subFilterId) {
+  if (!subFilterId || subFilterId === 'all') return true;
+  const blob = `${item.title || ''} ${item.category || ''} ${item.fabric || ''} ${item.work || ''} ${item.pattern || ''}`.toLowerCase();
+
+  if (stepId === 'bottom') {
+    if (subFilterId === 'dedicated-bottom') return item.role === 'bottom-fabric';
+    if (subFilterId === 'plain-satin') return item.role !== 'bottom-fabric' && /\b(plain|satin|tissue|crush|fandy|cotton|rayon|solid)\b/.test(blob);
+    return true;
+  }
+  if (stepId === 'dupatta') {
+    if (subFilterId === 'crush') return blob.includes('crush');
+    if (subFilterId === 'fandy') return blob.includes('fandy');
+    if (subFilterId === 'tissue-net') return /\b(tissue|net|organza|georgette|jorget)\b/.test(blob);
+    return true;
+  }
+  if (stepId === 'lining') {
+    if (subFilterId === 'cotton') return blob.includes('cotton');
+    if (subFilterId === 'deluxe') return /\b(deluxe|premium)\b/.test(blob);
+    return true;
+  }
+  if (stepId === 'lace') {
+    if (subFilterId === 'narrow') {
+      const w = parseLaceWidthInches(item.size);
+      return w !== null && w <= 1.05;
+    }
+    if (subFilterId === 'wide') {
+      const w = parseLaceWidthInches(item.size);
+      return w !== null && w > 1.05;
+    }
+    if (subFilterId === 'scallop-zari') {
+      return /\b(scallop|mirror|moti|pearl|diamond|zari|kaudi|cutwork|arched)\b/.test(blob);
+    }
+    return true;
+  }
+  if (stepId === 'latkan') {
+    if (subFilterId === 'gota') return blob.includes('gota');
+    if (subFilterId === 'kaudi') return blob.includes('kaudi');
+    if (subFilterId === 'designer') return /\b(pearl|moti|mirror|pipe|silver|heavy|bridal|kundan)\b/.test(blob) || !/\b(gota|kaudi)\b/.test(blob);
+    return true;
+  }
+  // Fabric main tabs (top / main-flare / skirt / blouse / yoke)
+  if (subFilterId === 'crush-fandy') return /\b(crush|fandy|crepe)\b/.test(blob);
+  if (subFilterId === 'net-sequin') return /\b(net|sequin|georgette|jorget|organza)\b/.test(blob);
+  if (subFilterId === 'banarasi-tissue') return /\b(banarasi|banarsi|tissue|brocade)\b/.test(blob);
+  if (subFilterId === 'plain-satin') return /\b(plain|satin|cotton|rayon|solid)\b/.test(blob);
+  return true;
+}
+
+export function rebuildTaskConfiguration(taskState, { silhouette, occasion, flairLevel, budgetTarget } = {}) {
+  const nextSil = normalizeSilhouetteId(silhouette || taskState?.silhouette || 'salwar-suit');
+  const occInfo = normalizeOccasionInfo(occasion || taskState?.occasion || 'festive');
+  const nextFlair = flairLevel === 'heavy-flare' || flairLevel === 'standard'
+    ? flairLevel
+    : (taskState?.flairLevel || 'standard');
+
+  const rawSteps = buildSilhouetteBlueprint(nextSil, nextFlair, occInfo.id);
+  const prevLocked = taskState?.lockedParts || {};
+  const nextLocked = {};
+
+  for (const step of rawSteps) {
+    if (prevLocked[step.id]) {
+      const prev = prevLocked[step.id];
+      const nextQty = prev.unit === 'service' || /cut\s*piece/i.test(String(prev.size || ''))
+        ? prev.qty
+        : step.recommendedMeters;
+      nextLocked[step.id] = {
+        ...prev,
+        qty: nextQty,
+        lineTotal: Math.round(prev.unitPrice * nextQty * 100) / 100,
+      };
+    }
+  }
+
+  const nextActiveId = getNextPendingStepId(rawSteps, nextLocked);
+  const allDone = rawSteps.every((s) => Boolean(nextLocked[s.id]));
+  const finalSteps = rawSteps.map((s) => {
+    if (nextLocked[s.id]) return { ...s, status: 'locked' };
+    if (s.id === nextActiveId) return { ...s, status: 'active' };
+    return s;
+  });
+
+  return {
+    ...taskState,
+    silhouette: nextSil,
+    silhouetteLabel: getSilhouetteMeta(nextSil).label,
+    occasion: occInfo.id,
+    occasionLabel: occInfo.label,
+    timeOfDay: occInfo.timeOfDay,
+    flairLevel: nextFlair,
+    budgetTarget: budgetTarget !== undefined ? budgetTarget : taskState?.budgetTarget ?? null,
+    stage: allDone ? 'review' : 'building',
+    steps: finalSteps,
+    activeStepId: allDone ? (finalSteps[0]?.id || 'top') : nextActiveId,
+    lockedParts: nextLocked,
+  };
+}
+
+export function getCatalogItemsForStep({
+  searchCatalog = [],
+  taskState,
+  stepId,
+  subFilter = 'all',
+  colorFilter = 'all',
+  searchText = '',
+  offerOnly = false,
+  sortBy = 'harmony',
+} = {}) {
+  const step = (taskState?.steps || []).find((s) => s.id === stepId) || taskState?.steps?.[0];
+  if (!step || !Array.isArray(searchCatalog)) return [];
+
+  // Service / Tailoring Plan step
+  if (step.id === 'stitching' || step.unit === 'service') {
+    const targetSlug = step.serviceSlug || taskState?.silhouette || '';
+    const q = String(searchText || '').trim().toLowerCase();
+    return searchCatalog
+      .filter((item) => item.type === 'service')
+      .filter((item) => !q || `${item.title} ${item.category}`.toLowerCase().includes(q))
+      .map((item) => {
+        const isExact = (item.id || '') === targetSlug || (item.url || '').includes(`/${targetSlug}/`);
+        return {
+          item,
+          unitPrice: resolveItemUnitPriceNumber(item),
+          harmonyBadge: isExact ? 'Recommended Service' : '',
+          harmonyScore: isExact ? 100 : 10,
+        };
+      })
+      .sort((a, b) => b.harmonyScore - a.harmonyScore);
+  }
+
+  const allowedRoles = new Set(step.roles || []);
+  const colorFilterObj = STUDIO_COLOR_FILTERS.find((c) => c.id === colorFilter);
+  const colorFilterTokens = colorFilterObj?.tokens || [];
+  const qWords = String(searchText || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+  // Gather anchor shade tokens from already-locked primary garment pieces
+  const anchorOrder = ['top', 'main-flare', 'skirt', 'blouse', 'bottom'];
+  const anchorColorWords = [];
+  for (const aId of anchorOrder) {
+    const lp = taskState?.lockedParts?.[aId];
+    if (!lp) continue;
+    const blob = `${lp.colour || ''} ${lp.title || ''}`.toLowerCase();
+    for (const grp of STUDIO_COLOR_FILTERS) {
+      if (grp.id === 'all') continue;
+      if (grp.tokens.some((tok) => blob.includes(tok)) && !anchorColorWords.includes(grp.id)) {
+        anchorColorWords.push(grp.id);
+      }
+    }
+  }
+  const primaryAnchorGroup = anchorColorWords[0] || '';
+  const anchorGroupObj = STUDIO_COLOR_FILTERS.find((c) => c.id === primaryAnchorGroup);
+  const contrastWords = primaryAnchorGroup ? (CLIENT_CONTRAST_MAP[primaryAnchorGroup] || []) : [];
+
+  const results = [];
+  for (const item of searchCatalog) {
+    if (item.type !== 'product') continue;
+    const role = String(item.role || 'fabric').toLowerCase();
+
+    if (role === 'curated-set' || role === 'sewing-notion' || role === 'saree-accessory') continue;
+    if (step.id === 'lining' && role !== 'lining') continue;
+    if (step.id !== 'lining' && role === 'lining') continue;
+    if (!allowedRoles.has(role)) continue;
+
+    // Exclude heavy cut pieces from yardage tabs; on Dupatta tab only include dedicated dupattas or sheer/drapey fabrics
+    const isCutPiece = /cut\s*piece/i.test(String(item.size || ''));
+    if (isCutPiece && (step.id === 'bottom' || step.id === 'skirt' || step.id === 'dupatta') && qWords.length === 0) continue;
+
+    const fullBlob = `${item.title || ''} ${item.colour || ''} ${item.fabric || ''} ${item.work || ''} ${item.pattern || ''} ${item.category || ''} ${item.code || ''} ${item.size || ''}`.toLowerCase();
+    if (step.id === 'dupatta' && role !== 'dupatta' && !/\b(tissue|net|organza|georgette|jorget|crush|fandy|chiffon)\b/.test(fullBlob)) continue;
+
+    if (!matchesSubFilter(item, step.id, subFilter)) continue;
+
+    if (qWords.length > 0 && !qWords.every((w) => fullBlob.includes(w))) continue;
+
+    if (colorFilterTokens.length > 0 && !colorFilterTokens.some((ct) => fullBlob.includes(ct))) continue;
+
+    const hasDiscount = Boolean(item.discount_percent && item.offer_price);
+    if (offerOnly && !hasDiscount) continue;
+
+    let harmonyScore = 0;
+    let harmonyBadge = '';
+
+    if (step.id === 'bottom' && role === 'bottom-fabric') {
+      harmonyScore += 28;
+      harmonyBadge = 'Dedicated Bottom';
+    } else if (role === step.roles[0]) {
+      harmonyScore += 18;
+    }
+
+    if (primaryAnchorGroup && step.id !== 'lining') {
+      const sharesAnchorTone = anchorGroupObj?.tokens?.some((t) => fullBlob.includes(t));
+      const hitsContrast = contrastWords.some((c) => fullBlob.includes(c));
+      if (sharesAnchorTone) {
+        harmonyScore += 45;
+        harmonyBadge = 'Shade Match';
+      } else if (hitsContrast) {
+        harmonyScore += 34;
+        harmonyBadge = harmonyBadge || 'Contrast Match';
+      }
+    }
+
+    if (step.id === 'lining') {
+      const anchorIsSheer = ['top', 'main-flare', 'skirt', 'blouse'].some((id) => {
+        const lp = taskState?.lockedParts?.[id];
+        return lp && /\b(net|tissue|crush|organza|georgette|jorget)\b/i.test(`${lp.fabric || ''} ${lp.title || ''}`);
+      });
+      if (anchorIsSheer && /\b(deluxe|premium)\b/i.test(fullBlob)) {
+        harmonyScore += 40;
+        harmonyBadge = 'Best for Sheer/Crush';
+      } else if (!anchorIsSheer && fullBlob.includes('cotton') && !fullBlob.includes('bakram')) {
+        harmonyScore += 35;
+        harmonyBadge = 'Breathable Pick';
+      } else if (fullBlob.includes('bakram')) {
+        harmonyScore -= 20;
+      }
+    }
+
+    if (isCutPiece) harmonyBadge = harmonyBadge || 'Cut Piece';
+    else if (hasDiscount) harmonyScore += 6;
+
+    results.push({
+      item,
+      unitPrice: resolveItemUnitPriceNumber(item),
+      harmonyScore,
+      harmonyBadge,
+    });
+  }
+
+  results.sort((a, b) => {
+    if (sortBy === 'price-asc') return a.unitPrice - b.unitPrice;
+    if (sortBy === 'price-desc') return b.unitPrice - a.unitPrice;
+    if (sortBy === 'discount') return (b.item.discount_percent || 0) - (a.item.discount_percent || 0) || b.harmonyScore - a.harmonyScore;
+    return b.harmonyScore - a.harmonyScore || (b.item.discount_percent || 0) - (a.item.discount_percent || 0);
+  });
+
+  return results;
 }

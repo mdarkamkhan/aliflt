@@ -452,7 +452,9 @@ function runPageInit() {
     updateCartBadges();
     initInstagramSwipeNavigation();
 
-    const isChatPage = window.location.pathname.startsWith('/chat');
+    const isChatPage =
+        window.location.pathname.startsWith('/chat') ||
+        window.location.pathname.startsWith('/build');
     document.body.classList.toggle('chat-page-route', isChatPage);
     const aiChatRoot = document.getElementById('ai-chat-root');
     if (aiChatRoot) {
